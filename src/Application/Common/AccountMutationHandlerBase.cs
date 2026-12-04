@@ -45,7 +45,12 @@ public abstract class AccountMutationHandlerBase : DirectoryLdapHandlerBase
 
         // An exception leaves the intent Pending on purpose: the outcome in the directory is unknown, so the
         // reconciler (not this request) decides whether the operation happened.
-        var result = await operation();
+        TResult result;
+        using (_journal.StartHeartbeat(ticket))
+        {
+            result = await operation();
+        }
+
         var ldapCompletedUtc = DateTime.UtcNow;
 
         // The directory call already returned: recording its outcome must not depend on the request being alive.

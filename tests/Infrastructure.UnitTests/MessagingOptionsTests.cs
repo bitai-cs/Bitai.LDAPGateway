@@ -106,6 +106,53 @@ public sealed class MessagingOptionsTests
         Assert.True(new MessageStoreOptionsValidator().Validate(null, ValidStore()).Succeeded);
 
     [Fact]
+    public void ReconcilerDefaults_AreValid_AndTheLeaseCoversOneDirectoryCheck()
+    {
+        var defaults = new ReconcilerOptions();
+        Assert.True(defaults.Lease > TimeSpan.FromSeconds(defaults.DirectoryTimeoutSeconds));
+        Assert.Equal(TimeSpan.FromDays(7), defaults.Retention);
+        Assert.Equal(TimeSpan.FromMinutes(2), defaults.OrphanAge);
+        Assert.True(new MessageStoreOptionsValidator().Validate(null, ValidStore()).Succeeded);
+    }
+
+    [Theory]
+    [InlineData("BatchSize", 0)]
+    [InlineData("BatchSize", 5000)]
+    [InlineData("DirectoryTimeoutSeconds", 0)]
+    [InlineData("DirectoryTimeoutSeconds", 60)]   // not shorter than the 30 s lease
+    [InlineData("AlertAfterAttempts", 0)]
+    public void InvalidReconcilerNumbers_Fail(string property, int value)
+    {
+        var options = ValidStore();
+        typeof(ReconcilerOptions).GetProperty(property)!.SetValue(options.Reconciler, value);
+
+        var result = new MessageStoreOptionsValidator().Validate(null, options);
+
+        Assert.True(result.Failed);
+        Assert.Contains(result.Failures!, f => f.Contains("Reconciler"));
+    }
+
+    [Fact]
+    public void InvalidReconcilerTimes_Fail()
+    {
+        foreach (var change in new Action<ReconcilerOptions>[]
+        {
+            o => o.PollInterval = TimeSpan.Zero,
+            o => o.MaxIdleInterval = o.PollInterval - TimeSpan.FromMilliseconds(1),
+            o => o.Lease = TimeSpan.FromSeconds(1),
+            o => o.OrphanAge = TimeSpan.FromSeconds(-1),
+            o => o.Retention = TimeSpan.FromHours(1),
+            o => o.RetentionInterval = TimeSpan.FromSeconds(5),
+            o => o.MaxRetryDelay = TimeSpan.Zero
+        })
+        {
+            var options = ValidStore();
+            change(options.Reconciler);
+            Assert.True(new MessageStoreOptionsValidator().Validate(null, options).Failed);
+        }
+    }
+
+    [Fact]
     public void StoreOptions_RequireAConnectionString()
     {
         var result = new MessageStoreOptionsValidator().Validate(null, new MessageStoreOptions());

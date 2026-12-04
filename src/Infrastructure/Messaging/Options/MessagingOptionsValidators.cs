@@ -84,6 +84,21 @@ public sealed partial class MessageStoreOptionsValidator : IValidateOptions<Mess
         if (durability.ScheduledJobPollingTime < TimeSpan.FromMilliseconds(100))
             failures.Add("MessageStore:Durability:ScheduledJobPollingTime must be at least 100 ms.");
 
+        var reconciler = options.Reconciler;
+        if (reconciler.BatchSize is < 1 or > 1000) failures.Add("MessageStore:Reconciler:BatchSize must be between 1 and 1000.");
+        if (reconciler.PollInterval < TimeSpan.FromSeconds(1)) failures.Add("MessageStore:Reconciler:PollInterval must be at least 1 second.");
+        if (reconciler.MaxIdleInterval < reconciler.PollInterval) failures.Add("MessageStore:Reconciler:MaxIdleInterval must not be shorter than PollInterval.");
+        if (reconciler.Lease < TimeSpan.FromSeconds(5)) failures.Add("MessageStore:Reconciler:Lease must be at least 5 seconds.");
+        if (reconciler.OrphanAge < TimeSpan.Zero) failures.Add("MessageStore:Reconciler:OrphanAge must not be negative.");
+        if (reconciler.AlertAfterAttempts < 1) failures.Add("MessageStore:Reconciler:AlertAfterAttempts must be positive.");
+        if (reconciler.MaxRetryDelay < TimeSpan.FromSeconds(1)) failures.Add("MessageStore:Reconciler:MaxRetryDelay must be at least 1 second.");
+        if (reconciler.Retention < TimeSpan.FromDays(1)) failures.Add("MessageStore:Reconciler:Retention must be at least 1 day.");
+        if (reconciler.RetentionInterval < TimeSpan.FromMinutes(1)) failures.Add("MessageStore:Reconciler:RetentionInterval must be at least 1 minute.");
+        if (reconciler.DirectoryTimeoutSeconds is < 1 or > 120) failures.Add("MessageStore:Reconciler:DirectoryTimeoutSeconds must be between 1 and 120.");
+        // The lease must cover one directory check, otherwise another instance would take the intent mid-check.
+        if (reconciler.Lease <= TimeSpan.FromSeconds(reconciler.DirectoryTimeoutSeconds))
+            failures.Add("MessageStore:Reconciler:Lease must be longer than DirectoryTimeoutSeconds.");
+
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
     }
 }

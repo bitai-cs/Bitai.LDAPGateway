@@ -2,6 +2,7 @@ using Bitai.LDAPGateway.Application.Common.Interfaces;
 using Bitai.LDAPGateway.Infrastructure.Messaging.Health;
 using Bitai.LDAPGateway.Infrastructure.Messaging.Intents;
 using Bitai.LDAPGateway.Infrastructure.Messaging.Options;
+using Bitai.LDAPGateway.Infrastructure.Messaging.Reconciliation;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -57,7 +58,17 @@ public static class MessagingServiceCollectionExtensions
         services.AddHostedService<MessageStoreSchemaInitializer>();
         services.AddHostedService(sp => sp.GetRequiredService<OutboxBacklogMonitor>());
 
+        services.AddSingleton<IntentConfirmer>();
+        services.AddScoped<IAccountStateProbe, DirectoryAccountStateProbe>();
         services.AddScoped<IAccountOperationJournal, PostgresAccountOperationJournal>();
+
+        // Recovery of unconfirmed operations and retention. Every instance runs it; the lease keeps them apart.
+        services.AddSingleton<IntentReconciler>();
+        if (configuration.GetValue<bool?>($"{MessageStoreOptions.SectionName}:Reconciler:Enabled") ?? true)
+        {
+            services.AddHostedService(sp => sp.GetRequiredService<IntentReconciler>());
+        }
+
         services.AddSingleton<MessagingGauges>();
         services.AddHostedService(sp => sp.GetRequiredService<MessagingGauges>());
 

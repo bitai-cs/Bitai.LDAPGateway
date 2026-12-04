@@ -25,6 +25,26 @@ public static class MessagingMetrics
     public static readonly Counter<long> PublishFlushFailures =
         Meter.CreateCounter<long>("rabbitmq_publish_failures", description: "Immediate relay of a committed event failed; the outbox keeps it and retries.");
 
+    public static readonly Counter<long> ReconcilerPicked =
+        Meter.CreateCounter<long>("reconciler_picked_count", description: "Open intents taken by a reconciler.");
+    public static readonly Counter<long> ReconcilerConfirmed =
+        Meter.CreateCounter<long>("reconciler_confirmed", description: "Orphan intents confirmed and published (tag ambiguous=true when the evidence was not conclusive).");
+    public static readonly Counter<long> ReconcilerAbandoned =
+        Meter.CreateCounter<long>("reconciler_abandoned", description: "Orphan intents closed without an event because the directory shows the operation did not happen. Needs review.");
+    public static readonly Counter<long> ReconcilerRetries =
+        Meter.CreateCounter<long>("reconciler_retries", description: "Checks postponed because the directory could not answer.");
+    public static readonly Counter<long> ReconcilerStuck =
+        Meter.CreateCounter<long>("reconciler_attempts_exceeded", description: "Intents that reached the attempt threshold without being resolved. Alert.");
+    public static readonly Counter<long> ReconcilerErrors =
+        Meter.CreateCounter<long>("reconciler_errors", description: "Reconciliation cycles or intents that failed unexpectedly.");
+    public static readonly Counter<long> IntentsPurged =
+        Meter.CreateCounter<long>("ldap_intents_purged", description: "Closed intents deleted by the retention job.");
+    public static readonly Counter<long> HeartbeatFailures =
+        Meter.CreateCounter<long>("ldap_intent_heartbeat_failures", description: "Lease renewals that failed while a directory call was running (the call is never affected).");
+
+    public static readonly Histogram<double> ReconcilerCycleDuration =
+        Meter.CreateHistogram<double>("reconciler_cycle_duration_seconds", "s", "Duration of one reconciliation cycle.");
+
     public static readonly Histogram<double> OperationDuration =
         Meter.CreateHistogram<double>("ldap_operation_duration_seconds", "s", "Directory call plus confirmation, per operation and outcome.");
     public static readonly Histogram<double> TimeToConfirm =

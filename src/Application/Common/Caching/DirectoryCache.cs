@@ -12,7 +12,7 @@ namespace Bitai.LDAPGateway.Application.Common.Caching;
 /// with no active level they go straight to the directory. Writes invalidate the coarse profile tag
 /// after the LDAP operation succeeded. Infrastructure failures are never cached.
 /// </remarks>
-public sealed class DirectoryCache
+public sealed class DirectoryCache : Bitai.LDAPGateway.Application.Common.Interfaces.IProfileCacheInvalidator
 {
     private readonly IFusionCache _cache;
     private readonly ICacheInvalidator _invalidator;
