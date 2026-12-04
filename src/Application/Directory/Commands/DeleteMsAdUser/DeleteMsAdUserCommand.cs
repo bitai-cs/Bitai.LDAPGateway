@@ -3,6 +3,7 @@ using Bitai.LDAPGateway.Application.Common.Caching;
 using Bitai.LDAPGateway.Application.Common.Interfaces;
 using Bitai.LDAPGateway.Application.Common.Models;
 using Bitai.LDAPGateway.Domain.Enums;
+using Bitai.LDAPGateway.Domain.Events;
 using FluentValidation;
 
 namespace Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser;
@@ -23,15 +24,16 @@ public sealed class DeleteMsAdUserCommandValidator : AbstractValidator<DeleteMsA
 }
 
 /// <summary>Handles <see cref="DeleteMsAdUserCommand"/>.</summary>
-public sealed class DeleteMsAdUserCommandHandler : DirectoryLdapHandlerBase
+public sealed class DeleteMsAdUserCommandHandler : AccountMutationHandlerBase
 {
    private readonly IDirectoryServiceConnector _directoryServiceConnector;
 
    public DeleteMsAdUserCommandHandler(
       IDirectoryServiceConnector directoryServiceConnector,
       IDomainEventPublisher domainEventPublisher,
-      DirectoryCache cache)
-      : base(domainEventPublisher, cache)
+      DirectoryCache cache,
+      IAccountOperationJournal journal)
+      : base(domainEventPublisher, cache, journal)
    {
       _directoryServiceConnector = directoryServiceConnector;
    }
@@ -39,8 +41,17 @@ public sealed class DeleteMsAdUserCommandHandler : DirectoryLdapHandlerBase
    public Task<Result> Handle(DeleteMsAdUserCommand request, CancellationToken cancellationToken)
    {
       var context = new LdapRequestContext(request.ServerProfile, request.CatalogType);
-      return ExecuteMutationAsync("DeleteMsAdUser", context,
+      // Last known DN: only available when the request identified the account by it (no previous-state read yet).
+      var lastKnownDn = request.IdentifierAttribute == LdapIdentifierAttribute.DistinguishedName ? request.Identifier : null;
+      var start = new AccountOperationStart(
+         "DeleteMsAdUser", request.ServerProfile, request.CatalogType, request.IdentifierAttribute, request.Identifier,
+         new AccountEventDetails(DistinguishedName: lastKnownDn));
+
+      return ExecuteAccountMutationAsync("DeleteMsAdUser", context, start,
          () => _directoryServiceConnector.DeleteMsAdUserAsync(context, request.IdentifierAttribute, request.Identifier, cancellationToken),
+         (ticket, completedUtc, _) => new AccountDeletedDomainEvent(
+            ticket.EventId, request.ServerProfile, request.CatalogType, request.IdentifierAttribute, request.Identifier, completedUtc, lastKnownDn),
+         invalidateCache: true,
          cancellationToken);
    }
 }

@@ -1,4 +1,6 @@
 using Bitai.LDAPGateway.Application.Common.Behaviors;
+using Bitai.LDAPGateway.Application.Common.Interfaces;
+using Bitai.LDAPGateway.Infrastructure.Messaging;
 using JasperFx;
 using JasperFx.CodeGeneration;
 using Wolverine;
@@ -8,7 +10,7 @@ namespace Bitai.LDAPGateway.Api.Extensions;
 
 public static class ConfigureHostBuilderExtensions
 {
-    public static IHostBuilder UseWolverine(this ConfigureHostBuilder host)
+    public static IHostBuilder UseWolverine(this ConfigureHostBuilder host, IConfiguration configuration, IHostEnvironment environment)
     {
         return host.UseWolverine(opts =>
         {
@@ -32,6 +34,14 @@ public static class ConfigureHostBuilderExtensions
             opts.Policies.AddMiddleware(typeof(ResultLoggingMiddleware),
                 chain => chain.MessageType.Namespace!.StartsWith("Bitai.LDAPGateway.Application"));
             opts.Policies.Add<ResultLoggingPolicy>();
+
+            // The generated (static) handler code must NOT inline the journal: it would bake in whichever implementation was
+            // registered when `codegen write` ran (the no-op one when messaging is off) and ignore the runtime configuration.
+            opts.CodeGeneration.AlwaysUseServiceLocationFor<IAccountOperationJournal>();
+
+            // Durable outbox (PostgreSQL) and RabbitMQ publishing of the account events. Does nothing when the
+            // feature is off (Development/Testing/Staging only); always on in Production.
+            opts.ConfigureAccountEventMessaging(configuration, environment);
         });
     }
 }

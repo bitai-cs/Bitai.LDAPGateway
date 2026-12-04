@@ -1,5 +1,6 @@
 using Bitai.LDAPGateway.Application.Common.Interfaces;
 using Bitai.LDAPGateway.Infrastructure.Caching;
+using Bitai.LDAPGateway.Infrastructure.Messaging;
 using Bitai.LDAPGateway.Infrastructure.Options;
 using Bitai.LDAPGateway.Infrastructure.Services;
 using Bitai.LDAPHelper.LdapAdapters;
@@ -9,13 +10,18 @@ using JasperFx.CodeGeneration.Frames;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace Bitai.LDAPGateway.Infrastructure;
 
 public static class DependencyInjection
 {
-    public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
+    /// <param name="environment">
+    /// Needed to decide whether account-event messaging is on (always on in Production). When omitted the process is
+    /// treated as non-production and <c>RabbitMq:Enabled</c> decides.
+    /// </param>
+    public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration, IHostEnvironment? environment = null)
     {
         services
             .AddOptions<LdapServerProfilesOptions>()
@@ -59,6 +65,17 @@ public static class DependencyInjection
 
         services.AddScoped<IDomainEventPublisher, WolverineDomainEventPublisher>();
 
+        services.AddAccountEventMessaging(configuration, environment ?? new DefaultHostEnvironment());
+
         return services;
     }
+}
+
+/// <summary>Stand-in used when the caller does not provide an environment (tests): a non-production host.</summary>
+internal sealed class DefaultHostEnvironment : IHostEnvironment
+{
+    public string EnvironmentName { get; set; } = Environments.Development;
+    public string ApplicationName { get; set; } = "Bitai.LDAPGateway";
+    public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
+    public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = new Microsoft.Extensions.FileProviders.NullFileProvider();
 }

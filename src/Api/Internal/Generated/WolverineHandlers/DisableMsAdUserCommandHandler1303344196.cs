@@ -2,6 +2,7 @@
 #pragma warning disable
 using Bitai.LDAPGateway.Application.Common.Caching;
 using FluentValidation;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Wolverine.FluentValidation;
@@ -16,27 +17,25 @@ namespace Internal.Generated.WolverineHandlers
         private readonly Bitai.LDAPGateway.Application.Common.Caching.ICacheInvalidator _cacheInvalidator;
         private readonly Bitai.LDAPGateway.Application.Common.Caching.ICacheLevels _cacheLevels;
         private readonly FluentValidation.IValidator<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand> _validatorOfDisableMsAdUserCommand;
+        private readonly Microsoft.Extensions.DependencyInjection.IServiceScopeFactory _serviceScopeFactory;
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Common.Caching.DirectoryCache> _loggerOfDirectoryCache;
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand> _loggerForMessage;
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider> _loggerOfBitaiLdapHelperProvider;
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher> _loggerOfWolverineDomainEventPublisher;
-        private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.LdapData.MockLdapDataSeeder> _loggerOfMockLdapDataSeeder;
-        private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.MockLdapPersistentConnectionFactoryAdapter> _loggerOfMockLdapPersistentConnectionFactoryAdapter;
         private readonly Microsoft.Extensions.Options.IOptionsMonitor<Bitai.LDAPGateway.Infrastructure.Options.LdapServerProfilesOptions> _optionsMonitorOfLdapServerProfilesOptions;
         private readonly Wolverine.FluentValidation.IFailureAction<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand> _failureActionOfDisableMsAdUserCommand;
         private readonly ZiggyCreatures.Caching.Fusion.IFusionCache _fusionCache;
 
-        public DisableMsAdUserCommandHandler1303344196(Bitai.LDAPGateway.Application.Common.Caching.ICacheInvalidator cacheInvalidator, Bitai.LDAPGateway.Application.Common.Caching.ICacheLevels cacheLevels, FluentValidation.IValidator<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand> validatorOfDisableMsAdUserCommand, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Common.Caching.DirectoryCache> loggerOfDirectoryCache, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand> loggerForMessage, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider> loggerOfBitaiLdapHelperProvider, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher> loggerOfWolverineDomainEventPublisher, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.LdapData.MockLdapDataSeeder> loggerOfMockLdapDataSeeder, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.MockLdapPersistentConnectionFactoryAdapter> loggerOfMockLdapPersistentConnectionFactoryAdapter, Microsoft.Extensions.Options.IOptionsMonitor<Bitai.LDAPGateway.Infrastructure.Options.LdapServerProfilesOptions> optionsMonitorOfLdapServerProfilesOptions, Wolverine.FluentValidation.IFailureAction<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand> failureActionOfDisableMsAdUserCommand, ZiggyCreatures.Caching.Fusion.IFusionCache fusionCache)
+        public DisableMsAdUserCommandHandler1303344196(Bitai.LDAPGateway.Application.Common.Caching.ICacheInvalidator cacheInvalidator, Bitai.LDAPGateway.Application.Common.Caching.ICacheLevels cacheLevels, FluentValidation.IValidator<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand> validatorOfDisableMsAdUserCommand, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory serviceScopeFactory, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Common.Caching.DirectoryCache> loggerOfDirectoryCache, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand> loggerForMessage, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider> loggerOfBitaiLdapHelperProvider, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher> loggerOfWolverineDomainEventPublisher, Microsoft.Extensions.Options.IOptionsMonitor<Bitai.LDAPGateway.Infrastructure.Options.LdapServerProfilesOptions> optionsMonitorOfLdapServerProfilesOptions, Wolverine.FluentValidation.IFailureAction<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand> failureActionOfDisableMsAdUserCommand, ZiggyCreatures.Caching.Fusion.IFusionCache fusionCache)
         {
             _cacheInvalidator = cacheInvalidator;
             _cacheLevels = cacheLevels;
             _validatorOfDisableMsAdUserCommand = validatorOfDisableMsAdUserCommand;
+            _serviceScopeFactory = serviceScopeFactory;
             _loggerOfDirectoryCache = loggerOfDirectoryCache;
             _loggerForMessage = loggerForMessage;
             _loggerOfBitaiLdapHelperProvider = loggerOfBitaiLdapHelperProvider;
             _loggerOfWolverineDomainEventPublisher = loggerOfWolverineDomainEventPublisher;
-            _loggerOfMockLdapDataSeeder = loggerOfMockLdapDataSeeder;
-            _loggerOfMockLdapPersistentConnectionFactoryAdapter = loggerOfMockLdapPersistentConnectionFactoryAdapter;
             _optionsMonitorOfLdapServerProfilesOptions = optionsMonitorOfLdapServerProfilesOptions;
             _failureActionOfDisableMsAdUserCommand = failureActionOfDisableMsAdUserCommand;
             _fusionCache = fusionCache;
@@ -46,11 +45,15 @@ namespace Internal.Generated.WolverineHandlers
 
         public override async System.Threading.Tasks.Task HandleAsync(Wolverine.Runtime.MessageContext context, System.Threading.CancellationToken cancellation)
         {
-            var mockLdapPersistentConnectionFactoryAdapter = new Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.MockLdapPersistentConnectionFactoryAdapter(_loggerOfMockLdapPersistentConnectionFactoryAdapter, _loggerOfMockLdapDataSeeder);
-            var bitaiLdapHelperProvider = new Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider(_loggerOfBitaiLdapHelperProvider, mockLdapPersistentConnectionFactoryAdapter);
+            var novellLdapConnectionFactoryAdapter = new Bitai.LDAPHelper.LdapAdapters.Novell.NovellLdapConnectionFactoryAdapter();
+            var bitaiLdapHelperProvider = new Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider(_loggerOfBitaiLdapHelperProvider, novellLdapConnectionFactoryAdapter);
+            await using var serviceScope = _serviceScopeFactory.CreateAsyncScope();
+            Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Wolverine.Runtime.ScopedMessageContextHolder>(serviceScope.ServiceProvider).Context = context;
             var directoryCache = new Bitai.LDAPGateway.Application.Common.Caching.DirectoryCache(_fusionCache, _cacheInvalidator, _loggerOfDirectoryCache, _cacheLevels);
             var wolverineDomainEventPublisher = new Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher(context, _loggerOfWolverineDomainEventPublisher);
             var directoryServiceConnector = new Bitai.LDAPGateway.Infrastructure.Services.DirectoryServiceConnector(_optionsMonitorOfLdapServerProfilesOptions, bitaiLdapHelperProvider);
+            // This service has been marked as requiring service location independent of Wolverine's ability to use constructor injection of everything else
+            var accountOperationJournal = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Bitai.LDAPGateway.Application.Common.Interfaces.IAccountOperationJournal>(serviceScope.ServiceProvider);
             // The actual message body
             var disableMsAdUserCommand = (Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand)context.Envelope.Message;
 
@@ -60,7 +63,7 @@ namespace Internal.Generated.WolverineHandlers
                 System.Diagnostics.Activity.Current?.SetTag("message.handler", "Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommandHandler");
                 System.Diagnostics.Activity.Current?.SetTag("handler.type", "Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommandHandler");
                 await Wolverine.FluentValidation.Internals.FluentValidationExecutor.ExecuteOne<Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommand>(_validatorOfDisableMsAdUserCommand, _failureActionOfDisableMsAdUserCommand, disableMsAdUserCommand).ConfigureAwait(false);
-                var disableMsAdUserCommandHandler = new Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommandHandler(directoryServiceConnector, wolverineDomainEventPublisher, directoryCache);
+                var disableMsAdUserCommandHandler = new Bitai.LDAPGateway.Application.Directory.Commands.DisableMsAdUser.DisableMsAdUserCommandHandler(directoryServiceConnector, wolverineDomainEventPublisher, directoryCache, accountOperationJournal);
                 
                 // The actual message execution
                 var outgoing1 = await disableMsAdUserCommandHandler.Handle(disableMsAdUserCommand, cancellation).ConfigureAwait(false);

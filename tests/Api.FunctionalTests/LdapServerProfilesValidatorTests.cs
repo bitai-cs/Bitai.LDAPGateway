@@ -55,6 +55,41 @@ public sealed class LdapServerProfilesValidatorTests
       Assert.DoesNotContain(Secret, result.FailureMessage);
    }
 
+   // Routing key segment rule (account.{profile}.{catalog}.{action}): applies only when the messaging feature is on.
+
+   private static LdapServerProfilesValidator CreateMessagingValidator(bool enabled) =>
+      new(Microsoft.Extensions.Options.Options.Create(new ServiceConnectionAdapterOptions { AdapterType = LdapAdapterType.MockAdapter }),
+         new Bitai.LDAPGateway.Infrastructure.Messaging.MessagingFeature(enabled));
+
+   [Theory]
+   [InlineData("corp.eu")]
+   [InlineData("corp eu")]
+   [InlineData("corp#")]
+   public void WithMessaging_AProfileThatCannotFormARoutingKeySegment_FailsNamingIt(string profileId)
+   {
+      var result = CreateMessagingValidator(true).Validate(null, Profiles((profileId, "")));
+
+      Assert.True(result.Failed);
+      Assert.Contains($"'{profileId}'", result.FailureMessage);
+   }
+
+   [Fact]
+   public void WithMessaging_ProfileIdsThatDifferOnlyByCase_Collide()
+   {
+      var result = CreateMessagingValidator(true).Validate(null, Profiles(("EDU", ""), ("edu", "")));
+
+      Assert.True(result.Failed);
+      Assert.Contains("unique", result.FailureMessage);
+   }
+
+   [Fact]
+   public void WithMessaging_ValidProfiles_Pass() =>
+      Assert.True(CreateMessagingValidator(true).Validate(null, Profiles(("EDU", ""), ("AIR_2", ""))).Succeeded);
+
+   [Fact]
+   public void WithoutMessaging_ProfileIdsAreNotRestricted() =>
+      Assert.True(CreateMessagingValidator(false).Validate(null, Profiles(("corp.eu", ""), ("CORP.EU", ""))).Succeeded);
+
    private sealed class NovellAdapterFactory : Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program>
    {
       private readonly bool _withPasswords;

@@ -1,8 +1,36 @@
 # Bitai.LDAPGateway
 
-Stateless REST gateway that exposes configured LDAP server profiles: authentication, directory search, user and group lookups, and Microsoft Active Directory provisioning (create, set password, disable, delete).
+REST gateway (stateless unless the account-event feature is enabled, see below) that exposes configured LDAP server profiles: authentication, directory search, user and group lookups, and Microsoft Active Directory provisioning (create, set password, disable, delete).
 
 Built with .NET 10, Clean Architecture (Domain, Application, Infrastructure, Api), Wolverine and FluentValidation.
+
+## Wolverine
+
+WolverineFx 6.44.0 (plus `WolverineFx.FluentValidation` and `WolverineFx.RuntimeCompilation` in Debug) is used as the in-process mediator and messaging backbone.
+
+- **Host**: `builder.Host.UseWolverine()` in `src/Api`. Production runs with Static code generation (`TypeLoadMode.Static` + `AssertAllPreGeneratedTypesExist`); the generated handler pipeline is committed under `src/Api/Internal/Generated/WolverineHandlers/` (via `dotnet run -- codegen write`).
+- **Discovery**: handlers are discovered by convention (`*Handler` + `Handle`) in the Application and Infrastructure assemblies.
+- **Dispatch**: controllers go through `IMessageBus.InvokeAsync<Result<T>>(message, cancellationToken)`.
+- **Validation**: Wolverine FluentValidation middleware (`opts.UseFluentValidation()`); failures surface as `FluentValidation.ValidationException` and are mapped to 400 by the centralized `ExceptionHandlingMiddleware`.
+- **Logging**: custom `ResultLoggingMiddleware` + `ResultLoggingPolicy` (Wolverine handler policy) feed the handler's `Result` return value to the log.
+
+### Wolverine considerations
+
+- Domain never references Wolverine; Application references only the core `WolverineFx` package (pragmatic profile).
+- Handlers must be public and end with `Handler`; open generics are not supported.
+- New handlers require re-running `codegen write`; CI should fail if `Internal/Generated` changes. Deleting a generated file breaks the build; adding one without regenerating fails at runtime with `IndeterminateRoutesException`.
+- Use `InvokeAsync<TResponse>` when a result is needed; the generic type must match the handler's return type.
+- With `InvokeAsync`, only Retry / Retry-With-Cooldown error policies apply automatically.
+
+### Account events (RabbitMQ)
+
+Create, disable, change-password and delete publish an event to RabbitMQ through a PostgreSQL-backed Wolverine outbox
+(at-least-once). With `RabbitMq:Enabled=false` (Development, Testing, Staging) the gateway stays stateless; in Production the feature
+is always on and needs PostgreSQL and RabbitMQ. See [docs/messaging](docs/messaging/README.md) for the contract, configuration,
+topology, alerts and runbook. The reconciler (recovery of events after a crash) is Phase 2 and not implemented yet.
+
+- Generated handler code must not inline the account journal (`AlwaysUseServiceLocationFor<IAccountOperationJournal>`): it would bake in the implementation registered when `codegen write` ran.
+- `scripts/check-generated-code.sh` is the CI gate for stale generated code.
 
 ## Build and test
 

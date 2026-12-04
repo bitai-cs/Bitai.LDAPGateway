@@ -44,9 +44,21 @@ internal sealed class DirectoryTestSupport
 
    public Mock<IDirectoryServiceConnector> Connector { get; } = new();
    public Mock<IDomainEventPublisher> Publisher { get; } = new();
+   public Mock<IAccountOperationJournal> Journal { get; } = NewJournal();
    public Mock<ICacheInvalidator> Invalidator { get; } = new();
    public IFusionCache FusionCache { get; }
    public DirectoryCache Cache { get; }
+
+   private static Mock<IAccountOperationJournal> NewJournal()
+   {
+      var journal = new Mock<IAccountOperationJournal>();
+      journal
+         .Setup(j => j.BeginAsync(It.IsAny<AccountOperationStart>(), It.IsAny<CancellationToken>()))
+         .ReturnsAsync(new AccountOperationTicket(TicketEventId, Guid.NewGuid()));
+      return journal;
+   }
+
+   public static readonly Guid TicketEventId = Guid.Parse("11111111-2222-3333-4444-555555555555");
 
    public static LdapEntryDto Entry(string samAccountName = "jdoe") => new() { samAccountName = samAccountName };
 

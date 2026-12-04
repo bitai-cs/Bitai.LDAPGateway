@@ -15,19 +15,15 @@ namespace Internal.Generated.WolverineHandlers
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Authentications.Commands.Authenticate.AuthenticateCommand> _loggerForMessage;
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider> _loggerOfBitaiLdapHelperProvider;
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher> _loggerOfWolverineDomainEventPublisher;
-        private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.LdapData.MockLdapDataSeeder> _loggerOfMockLdapDataSeeder;
-        private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.MockLdapPersistentConnectionFactoryAdapter> _loggerOfMockLdapPersistentConnectionFactoryAdapter;
         private readonly Microsoft.Extensions.Options.IOptionsMonitor<Bitai.LDAPGateway.Infrastructure.Options.LdapServerProfilesOptions> _optionsMonitorOfLdapServerProfilesOptions;
         private readonly Wolverine.FluentValidation.IFailureAction<Bitai.LDAPGateway.Application.Authentications.Commands.Authenticate.AuthenticateCommand> _failureActionOfAuthenticateCommand;
 
-        public AuthenticateCommandHandler118807964(FluentValidation.IValidator<Bitai.LDAPGateway.Application.Authentications.Commands.Authenticate.AuthenticateCommand> validatorOfAuthenticateCommand, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Authentications.Commands.Authenticate.AuthenticateCommand> loggerForMessage, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider> loggerOfBitaiLdapHelperProvider, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher> loggerOfWolverineDomainEventPublisher, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.LdapData.MockLdapDataSeeder> loggerOfMockLdapDataSeeder, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.MockLdapPersistentConnectionFactoryAdapter> loggerOfMockLdapPersistentConnectionFactoryAdapter, Microsoft.Extensions.Options.IOptionsMonitor<Bitai.LDAPGateway.Infrastructure.Options.LdapServerProfilesOptions> optionsMonitorOfLdapServerProfilesOptions, Wolverine.FluentValidation.IFailureAction<Bitai.LDAPGateway.Application.Authentications.Commands.Authenticate.AuthenticateCommand> failureActionOfAuthenticateCommand)
+        public AuthenticateCommandHandler118807964(FluentValidation.IValidator<Bitai.LDAPGateway.Application.Authentications.Commands.Authenticate.AuthenticateCommand> validatorOfAuthenticateCommand, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Authentications.Commands.Authenticate.AuthenticateCommand> loggerForMessage, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider> loggerOfBitaiLdapHelperProvider, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher> loggerOfWolverineDomainEventPublisher, Microsoft.Extensions.Options.IOptionsMonitor<Bitai.LDAPGateway.Infrastructure.Options.LdapServerProfilesOptions> optionsMonitorOfLdapServerProfilesOptions, Wolverine.FluentValidation.IFailureAction<Bitai.LDAPGateway.Application.Authentications.Commands.Authenticate.AuthenticateCommand> failureActionOfAuthenticateCommand)
         {
             _validatorOfAuthenticateCommand = validatorOfAuthenticateCommand;
             _loggerForMessage = loggerForMessage;
             _loggerOfBitaiLdapHelperProvider = loggerOfBitaiLdapHelperProvider;
             _loggerOfWolverineDomainEventPublisher = loggerOfWolverineDomainEventPublisher;
-            _loggerOfMockLdapDataSeeder = loggerOfMockLdapDataSeeder;
-            _loggerOfMockLdapPersistentConnectionFactoryAdapter = loggerOfMockLdapPersistentConnectionFactoryAdapter;
             _optionsMonitorOfLdapServerProfilesOptions = optionsMonitorOfLdapServerProfilesOptions;
             _failureActionOfAuthenticateCommand = failureActionOfAuthenticateCommand;
         }
@@ -36,8 +32,8 @@ namespace Internal.Generated.WolverineHandlers
 
         public override async System.Threading.Tasks.Task HandleAsync(Wolverine.Runtime.MessageContext context, System.Threading.CancellationToken cancellation)
         {
-            var mockLdapPersistentConnectionFactoryAdapter = new Bitai.LDAPHelper.LdapAdapters.LdapHelperMock.MockLdapPersistentConnectionFactoryAdapter(_loggerOfMockLdapPersistentConnectionFactoryAdapter, _loggerOfMockLdapDataSeeder);
-            var bitaiLdapHelperProvider = new Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider(_loggerOfBitaiLdapHelperProvider, mockLdapPersistentConnectionFactoryAdapter);
+            var novellLdapConnectionFactoryAdapter = new Bitai.LDAPHelper.LdapAdapters.Novell.NovellLdapConnectionFactoryAdapter();
+            var bitaiLdapHelperProvider = new Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider(_loggerOfBitaiLdapHelperProvider, novellLdapConnectionFactoryAdapter);
             var wolverineDomainEventPublisher = new Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher(context, _loggerOfWolverineDomainEventPublisher);
             var directoryServiceConnector = new Bitai.LDAPGateway.Infrastructure.Services.DirectoryServiceConnector(_optionsMonitorOfLdapServerProfilesOptions, bitaiLdapHelperProvider);
             // The actual message body
