@@ -116,22 +116,16 @@ LeaseUntilUtc, AttemptCount, LastAttemptUtc
 |---|---|---|
 | Create | none (no extra read; LDAP already rejects an existing account) | account exists AND its `whenCreated` >= intent `CreatedUtc`. If the account exists but `whenCreated` < `CreatedUtc` it was not created by this operation -> `Abandoned` + alert, **no event** |
 | Disable | `userAccountControl` | ACCOUNTDISABLE set and previous value was not disabled; if it was already disabled -> ambiguous |
-| Password | `pwdLastSet` (see table below) | see table below |
+| Password | **none (decision S2b: no verification, no previous-state read)** | an orphan password intent is **not verified**: it is published as `AccountPasswordChanged` with `Origin=Reconciled`, `Verified=false` (see below) |
 | Delete | last known DistinguishedName/sAMAccountName | account absent (previous existence known from the snapshot); otherwise ambiguous |
 
-`pwdLastSet` semantics (AD): `0` = user must change password at next logon; `-1` on write = "set to now". It is NOT a monotonically
-increasing counter.
+**Password reconciliation (owner decision, spike S2b = no-go on verification):** the earlier `pwdLastSet` rule table was removed. Reasons: weakest evidence
+of the four operations, extra LDAP round trip on every password change, and the `MustChangeAtNextLogon` behaviour of the helper is unexplained (see §15 and
+`pending_tasks.md`). An orphan password intent (crash after the intent insert, outcome unknown) is therefore published unverified: `Origin=Reconciled`,
+`Verified=false`, `Ambiguous=true`, metric + log. At-least-once bias: a spurious "password changed" notice is cheap, a lost one is not; consumers re-sync/force
+re-authentication. The handler-first-hand-evidence precedence of 3.3 is unchanged (a handler that really completed publishes `Origin=Direct`).
 
-| `MustChangeAtNextLogon` | Previous | Reconciler check | Result |
-|---|---|---|---|
-| true | != 0 | current == 0 | confirm (heuristic) |
-| true | == 0 | current == 0 | ambiguous |
-| false | any | FILETIME(current) >= `CreatedUtc` and current != previous | confirm (heuristic) |
-| false | any | otherwise | not observed -> `Abandoned` (handler can still override, see 3.3) |
-
-The spike must verify against real AD how the connector writes the password and `pwdLastSet` (one step or two non-atomic steps).
-
-**Ambiguity policy (approved):** ambiguous but plausible cases (Disable already disabled, Password with previous 0/expected 0, Delete
+**Ambiguity policy (approved):** ambiguous but plausible cases (Disable already disabled, every orphan Password intent, Delete
 with unknown prior existence) are **published** with the envelope field `Origin=Reconciled` (normal path: `Origin=Direct`), the intent
 gets `Ambiguous=true`, and a metric + structured log are emitted. Rationale: for security-relevant changes a spurious notification is
 cheaper than a lost one, and consumers only need the resulting state. The Create case where attribution is refuted (`whenCreated`
@@ -174,7 +168,7 @@ A Disable on an already-disabled account still publishes `AccountDisabled`. Cons
 
 Envelope (all events): `EventType`, `EventId` (GUID, dedup key), `SchemaVersion` (**int**: 1, 2, 3...), `OccurredOnUtc` (LDAP completion time), `TraceParent` (W3C Trace Context, propagated from
 the HTTP request; check what Wolverine already propagates in headers), `Origin`
-(`Direct` | `Reconciled`), `Publisher` (constant `Bitai.LDAPGateway`; identifies the publishing service, stable across versions and
+(`Direct` | `Reconciled`), `Verified` (bool, only meaningful when `Origin=Reconciled`; `false` for orphan password events), `Publisher` (constant `Bitai.LDAPGateway`; identifies the publishing service, stable across versions and
 environments), `PublisherInstance` (instance identity: host/pod name + process id or startup GUID; diagnostics only, never used
 for routing or dedup), `CorrelationId`, `ServerProfile`, `CatalogType`, `IdentifierAttribute`, `Identifier`. Contract is independent of
 the Wolverine envelope (Wolverine headers may duplicate some of it).
@@ -361,7 +355,7 @@ creates, reply handling). Separate plan. This service does not consume its own e
    delivery / lost publisher confirm, delayed publication, PostgreSQL down before LDAP.
 
 **Phase 2 (P1/P2) – recovery**
-8. Previous-state snapshots + new connector read methods (exists / userAccountControl / pwdLastSet).
+8. Previous-state snapshots + new connector read methods (exists / userAccountControl). **No `pwdLastSet` read: password orphans are published unverified (S2b).**
 9. Reconciler with leases, retries, cache invalidation, retention job (7 days).
 
 **Phase 3 (P2) – validation and docs**
@@ -405,5 +399,139 @@ approximate for reconciled ones; routing key normalization and startup failure f
 - Confirmed: a PostgreSQL **synchronous replica is available** (RPO ~0 for node failure; RPO 1 h only for site/backup restore, see
   §3.1); DLQ management of consumer queues belongs to each consumer team; Outbox, circuit-breaker and alert thresholds/windows are
   derived from spike S4 and written back into this plan/ADR (accepted).
-- Nothing else open at plan level. Implementation not started; Phase 0 begins only on explicit instruction.
+- **S2b (owner, 2026-12-04): no verification of `AccountPasswordChanged` orphans** – published unverified (`Origin=Reconciled`, `Verified=false`); no `pwdLastSet` rule, no previous-state read for passwords.
+- Spike results S1/S1b/S2 recorded in §15; Phase 0 in progress (S3 heartbeat and S4 Outbox limits pending). Follow-ups outside this plan: `pending_tasks.md`.
+- Nothing else open at plan level for S1/S2. Phase 1 implementation has not started.
 - To verify in the spike: all Wolverine 6.44.0 API names and the shared-transaction behaviour; outbox table used for oldest-age metric.
+
+## 15. Spike results (written back as the plan requires)
+
+### S1 – shared transaction intent + Outbox, Wolverine 6.44.0 (run 2026-12-03, spike project `spikes/Bitai.LDAPGateway.Spikes`)
+Environment: RabbitMQ 4.4.1 (Docker, vhost `test_vhost`), PostgreSQL 18.7 (Docker), Wolverine 6.44.0.
+
+**Verified (real broker + real PostgreSQL):**
+| Scenario | Result |
+|---|---|
+| Intent update + outbox insert in one Npgsql transaction, **rollback** | Intent unchanged, Outbox empty, nothing at the broker. Atomicity holds. |
+| Same, **commit** without flushing (simulates crash before relay) | Intent `Confirmed` and Outbox row persisted together; row invisible to other connections before commit. |
+| Restart of the host with that persisted row | The row was recovered and delivered to the broker (~14 s after start). Recovery after crash works. |
+| Commit + flush | Delivered in ~2.5-5 s. |
+| Per-message routing key (`account.corp.users.created`) over a durable topic exchange | Routed to a queue bound with `account.#`. |
+
+**Confirmed API (6.44.0):**
+- Packages: `WolverineFx`, `WolverineFx.RabbitMQ`, `WolverineFx.Postgresql`, and **`WolverineFx.RuntimeCompilation` is required** whenever
+  `TypeLoadMode.Dynamic` is used (core no longer ships Roslyn); the gateway already has it for Debug.
+- Transport/outbox: `UseRabbitMq(uri).AutoProvision()`, `PersistMessagesWithPostgresql(conn, schema)`,
+  `PublishMessage<T>().ToRabbitTopics(exchange, e => { e.ExchangeType = Wolverine.RabbitMQ.ExchangeType.Topic; e.IsDurable = true; }).UseDurableOutbox()`,
+  `IMessageBus.BroadcastToTopicAsync(topic, message)` (per-message routing key).
+- **Shared transaction (not a one-line helper in 6.44.0):** there is no `EnlistInOutboxAsync(NpgsqlTransaction)` extension. Working form:
+  `var db = (IMessageDatabase)runtime.Storage; await ((MessageBus)ctx).EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(db, npgsqlTx));`
+  then publish, commit, `((MessageContext)ctx).FlushOutgoingMessagesAsync()`. `MessageBus`, `MessageContext`, `DatabaseEnvelopeTransaction` and
+  `IMessageDatabase` are public (`Wolverine.Runtime`, `Wolverine.RDBMS`). Must be wrapped behind our own abstraction (Infrastructure) and covered by a
+  regression test, because it relies on Wolverine internals-adjacent types.
+- Members present for later checks: `UseQuorumQueues`, `DeclareExchange`, `RabbitMqExchange.Arguments` (alternate exchange via the
+  `alternate-exchange` argument), `PublisherConfirmationsEnabled` / `PublisherConfirmationTrackingEnabled`, `DeadLetterQueueing`.
+- Gateway wiring note: Wolverine declares a `wolverine-dead-letter-queue` exchange/queue by itself in the vhost; with
+  least-privilege production permissions (§5) this must be disabled (`DisableDeadLetterQueueing`) or pre-declared by IaC.
+
+### S1b – broker outage, alternate exchange, quorum queues (disposable RabbitMQ 4 via Testcontainers; PostgreSQL schema `spike_s1b`)
+| Scenario | Result |
+|---|---|
+| Routable event to a **quorum** queue bound `account.corp.*.created` | Delivered. |
+| Unroutable key (`account.corp.users.deleted`), exchange declared with argument `alternate-exchange` | Captured by the alternate exchange into the catch-all (quorum) queue; consumer queue untouched. **Alternate exchange works** and is configurable from Wolverine through `RabbitMqExchange.Arguments["alternate-exchange"]`; the unrouted exchange/queue are declared by IaC beforehand. |
+| **Broker stopped** while an event is committed | The commit succeeds; the row stays in the Outbox (1 row). Wolverine logs channel/connection failures and keeps retrying. |
+| Broker restarted (same app process, no restart) | Outbox drained and the event delivered ~9 s after the broker came back; durable queue contents survived the restart. **The outage scenario is solved by the Outbox as designed.** |
+
+**Findings that change or refine the plan**
+1. **The Wolverine Outbox table has no creation timestamp.** `wolverine_outgoing_envelopes` columns: `id, owner_id, destination, deliver_by, body, attempts, message_type`.
+   `outbox_oldest_message_age` cannot be read from it. Options for the ADR: (a) derive it from our own table: oldest `ConfirmedUtc` of intents whose
+   `EventId` still appears in an Outbox body (JSON `eventId`, join on `convert_from(body,'UTF8')::jsonb`); (b) keep an `event_outbox_watch` row written in the same
+   transaction and deleted by a Wolverine post-send hook/audit; (c) use `attempts` and the Outbox row count only. **Recommendation (a) is SUPERSEDED by S4: the `body` column is Wolverine's binary envelope, not plain JSON, so the join does not work; use the envelope id (see S4).** Do not abuse `deliver_by`
+   (it is an expiry deadline and would discard events).
+2. Wolverine keeps one row per pending message with `attempts`; `attempts` growing is a usable "stuck" signal.
+3. Publisher confirms: no direct way to inject a lost confirm in this spike. The outbox deletes a row only after a successful send (observed). The confirm settings are
+   configurable (`ConfigureChannelCreation`, `PublisherConfirmationsEnabled`/`PublisherConfirmationTrackingEnabled` exist); the plan requires setting them
+   **explicitly** (do not rely on defaults) and a Phase 1 test that asserts the effective values.
+4. Wolverine auto-declares `wolverine-dead-letter-queue` (see S1 notes) and, with `AutoProvision`, exchanges/queues; production uses explicit IaC topology.
+
+**S1 status: complete.** Remaining S1 items are implementation details for Phase 1 (explicit confirm settings test, quorum/IaC declarations, wrapper around
+`DatabaseEnvelopeTransaction`).
+
+### S2 / S2b – directory behaviour with the gateway's own code path (Samba AD at the test server; run 2026-12-04)
+Method: `BitaiLdapHelperProvider` + `NovellLdapConnectionFactoryAdapter` (same classes the gateway uses), attributes read back with an independent
+raw LDAP client over LDAPS. Only `spk_s2_*` accounts in `OU=Dev_Test`; all removed (0 left). **Limitation: Samba AD, not Microsoft AD** – accepted
+for now; repeat the password/`pwdLastSet` checks on Microsoft AD before production.
+
+| Check | Observed |
+|---|---|
+| Bind format | The Novell adapter authenticates only with `DOMAIN\user` (e.g. `BITAIVA\test.user`); UPN (`user@domain`) gives *Invalid Credentials* through the adapter although a raw LDAPS bind accepts it. Profile `BindAccountName` must be `DOMAIN\user`. |
+| Permissions | `test.user` can create, set password, disable and delete inside `OU=Dev_Test`. |
+| Create | Success; `whenCreated` has **1-second resolution** (truncated); `pwdLastSet` is set at creation. Creating the same sAMAccountName again fails (LDAP rejects it, as assumed). |
+| Normal password change | **One single write** (`uSNChanged` +1) that sets the password and `pwdLastSet` = DC time of the change (100 ns resolution). `pwdLastSet` increased strictly on every change (4 consecutive changes). |
+| `MustChangeAtNextLogon=true` through the helper | **Two writes** (`uSNChanged` +2) and the final `pwdLastSet` is **a timestamp, not 0** – on accounts with and without `DONT_EXPIRE_PASSWORD`. A raw `pwdLastSet=0` modify on the same server is accepted and persists (value 0). So the helper path does **not** leave the account in "must change at next logon" state on this server. Calling it twice in a row = one write. |
+| Disable | `userAccountControl` 66048 -> 514 (bit 0x2). Disabling an already disabled account **succeeds** (idempotent): the ambiguous case really occurs. |
+| Delete | Account absent afterwards. Deleting an absent account fails with "User account not found". |
+| Clock | Gateway-vs-DC skew observed in the order of tens to hundreds of milliseconds (one `pwdLastSet` later than the gateway clock at call return). |
+
+**S2b decision gate – OWNER DECISION (2026-12-04): NO-GO on verification.** Orphan password intents are published unverified (`Origin=Reconciled`, `Verified=false`),
+no previous-state read for passwords, no `pwdLastSet` rule. Follow-up on the helper's must-change behaviour is tracked in `pending_tasks.md`.
+The simplified GO rule below is kept only as the analysed alternative (reopen if the owner wants verification later):
+- Rule: confirm when `pwdLastSet(now) > PreviousState.pwdLastSet` (both values come from the DC, so gateway/DC clock skew is irrelevant),
+  with `pwdLastSet >= CreatedUtc - tolerance` (default 5 s) only as a secondary sanity check.
+- **Drop** the "expected 0 when `MustChangeAtNextLogon=true`" rule: the helper does not produce 0, so that branch would wrongly mark real changes as not observed.
+  Both modes use the same rule. Keep the previous-state read (one cheap read) – it is what makes the rule independent of clocks.
+- Create rule: `whenCreated >= CreatedUtc - 2 s` (1-s truncation + skew tolerance), not strict equality.
+- The two-write behaviour of must-change means a crash between the writes can leave the password changed but must-change not applied; the event is still
+  correct for "password changed". Not worth extra machinery.
+- Residual ambiguity (another actor changed the password in the same window) is unavoidable and already covered by `Origin=Reconciled`.
+- No-go alternative (publish orphans unverified, `Verified=false`) remains valid if the owner prefers to drop the previous-state read.
+
+**Separate finding for the gateway (not caused by this plan):** `SetMsAdUserPassword` with `MustChangeAtNextLogon=true` does not result in `pwdLastSet=0` on
+the test Samba server. Either the helper (`Bitai.LDAPHelper` `SetMsADUserAccountPassword`) or Samba's handling differs from Microsoft AD; needs a separate
+check before relying on that flag.
+
+**Phase 0 status:** S1 and S1b complete; S2/S2b complete (decision: no verification for passwords); S3 (heartbeat) and S4 (Outbox drain/limits) pending – they tune parameters and
+may run in parallel with Phase 1 as planned.
+
+### S3 – lease, heartbeat, fencing and precedence (real PostgreSQL, 4 concurrent handlers + 3 concurrent reconcilers; run 2026-12-04)
+Time-compressed: lease 30 s, heartbeat = lease/3 = 10 s, reconciler lease 10 s; the LDAP call is a non-cancellable delay.
+| Scenario | Result |
+|---|---|
+| LDAP 25 s / 60 s / 120 s, heartbeat working | 2 / 5 / 12 renewals; **reconciler never picked the intent**; handler confirmed; exactly 1 event each. |
+| LDAP 60 s, heartbeat **broken** (every renewal throws, simulated slow/unavailable PostgreSQL) | The LDAP call was **not cancelled or blocked** (completed at 62 s). The lease expired, a reconciler picked it once and, finding the directory unchanged, marked it `Abandoned`; at 62 s the handler **overrode it** (precedence rule: first-hand evidence) -> `Confirmed`, `ambiguous=false`, exactly 1 event, emitted by the handler. |
+| Handler crashed after LDAP (lease already expired), 3 reconcilers racing | Exactly **one** reconciler picked it (`FOR UPDATE SKIP LOCKED`, 1 pick), confirmed it as `ambiguous=true`, exactly 1 event. |
+| Totals | 5 intents -> 5 events (one event per intent, no duplicate, no loss). |
+
+Conclusions / parameters:
+- The design in §3.3/§3.5 holds: heartbeat renewal + conditional updates + `SKIP LOCKED` + handler precedence give one event per intent under the simulated races.
+- Heartbeat must catch **all** exceptions except cancellation and stop with the handler (a first version of the spike let a tick racing with shutdown escape; covered by a unit test in Phase 1).
+- Sizing proposal for production: real LDAP calls observed at ~0.4-1.1 s (S2) and the profile `ConnectionTimeout` is 10 s, so **lease = 60 s, heartbeat = 20 s, reconciler lease = 30 s, orphan age 2 min (approved)**; the heartbeat is insurance for slow directories, not the normal path.
+- Use the database clock (`now()`) for every lease comparison (as the spike did) so instance clock skew does not matter.
+
+### S4 – Outbox backlog, drain rate and monitoring cost (100,000 events; Wolverine 6.44.0, PostgreSQL 18, disposable RabbitMQ 4; run 2026-12-04)
+Method: broker stopped; 100,000 events persisted (intent row + outbox row per event, same transaction, batches of 1,000); service stopped;
+broker started; **a new service instance started** (worst case: recovery from the database); then 20,000 events in normal operation.
+
+| Measure | Result |
+|---|---|
+| Persist rate with the broker down | ~1,390 events/s (intent + Outbox, one transaction). The broker outage does not slow the mutation path. |
+| Outbox size | 64 MB per 100,000 events (table + indexes), ~640 bytes/event (1 M events ≈ 640 MB). |
+| Monitoring queries on a 100k backlog | `count(*)` 20 ms; max(attempts) 31 ms; size 4 ms; **oldest age 5 ms** (below). Cheap enough for `/health/messaging`, the circuit breaker and metrics. |
+| Drain after restart, **Wolverine defaults** (5,000-event test) | **~19 events/s** (200 events per 10 s; `RecoveryBatchSize` default 100): a 100k backlog would take > 80 min. **Defaults are not acceptable.** |
+| Drain after restart, **tuned** (`Durability.RecoveryBatchSize=5000`, `StoreOutgoingBatchSize=1000`, `ScheduledJobPollingTime=1 s`) | 100,000 events in **83 s (~1,200 events/s)** including ~13 s before the first recovery cycle; 5,000-event test: exactly 5,000 delivered, 0 lost. |
+| Duplicates | The consumer queue received **105,000 messages for 100,000 events** (≈5% duplicates, one recovery batch sent twice). **At-least-once with duplicates is real**: consumer dedup on `EventId` is mandatory (already in the design). No event was lost. |
+| Normal operation (broker up, publish + flush per 500) | ~287 events/s end-to-end per instance (confirm-bound). Gateway mutation rates are orders of magnitude lower; ×3 instances still ample. |
+
+**`outbox_oldest_message_age` – corrected approach.** The Outbox `body` is Wolverine's binary envelope (headers + payload), not JSON, so joining on the payload is not viable.
+The envelope `id` is a sequential GUID whose first 16 hex digits are the creation time in .NET ticks (UTC). Oldest age =
+`select id from <schema>.wolverine_outgoing_envelopes order by id limit 1`, then decode the first 16 hex digits as ticks (0001-01-01 epoch, 100 ns) -> 5 ms on 100k rows, uses the primary key.
+Caveats: relies on Wolverine's id generator (not a documented contract) -> Phase 1 adds a regression test; fallback = `min(confirmed_utc)` of our own intent table (also ~18 ms) for intents not yet delivered.
+`attempts` > 0 is the "stuck" signal. PostgreSQL 18 has no `min(uuid)`; use `ORDER BY id LIMIT 1`.
+
+**Parameters adopted (initial values, to be tuned with real mutation rates):**
+- Wolverine durability: `RecoveryBatchSize=5000`, `StoreOutgoingBatchSize=1000`, `ScheduledJobPollingTime=1 s` (set explicitly in `UseWolverine`; assert them in a test). `OrphanedMessageSweepPollingTime`/`StaleNodeTimeout` (5 s / 60 s) govern how fast a dead node's rows are taken over: document ~1-2 min worst case.
+- Alerts (page platform/ops, 5-min ack): oldest age > 15 min or rows > 50,000; warning (dev team): oldest age > 5 min or rows > 10,000; any `attempts` > 5.
+- **Circuit breaker (mutations -> 503):** opens at rows >= 250,000 **or** oldest age >= 60 min **or** Outbox table >= 500 MB; closes (hysteresis) below 50% of each limit. 250,000 events drain in ~3.5 min at the measured bulk rate, which fits the RTO of 30 min.
+- Gateway mutation rate in production is unknown; thresholds are a starting point and must be revisited with real traffic.
+
+**Phase 0 status: S1, S1b, S2/S2b (decision: no password verification), S3 and S4 are complete.** Phase 1 can start when instructed.
