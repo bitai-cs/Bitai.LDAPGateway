@@ -2,6 +2,7 @@
 #pragma warning disable
 using Bitai.LDAPGateway.Application.Common.Caching;
 using FluentValidation;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Wolverine.FluentValidation;
@@ -16,6 +17,7 @@ namespace Internal.Generated.WolverineHandlers
         private readonly Bitai.LDAPGateway.Application.Common.Caching.ICacheInvalidator _cacheInvalidator;
         private readonly Bitai.LDAPGateway.Application.Common.Caching.ICacheLevels _cacheLevels;
         private readonly FluentValidation.IValidator<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand> _validatorOfDeleteMsAdUserCommand;
+        private readonly Microsoft.Extensions.DependencyInjection.IServiceScopeFactory _serviceScopeFactory;
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Common.Caching.DirectoryCache> _loggerOfDirectoryCache;
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand> _loggerForMessage;
         private readonly Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider> _loggerOfBitaiLdapHelperProvider;
@@ -24,11 +26,12 @@ namespace Internal.Generated.WolverineHandlers
         private readonly Wolverine.FluentValidation.IFailureAction<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand> _failureActionOfDeleteMsAdUserCommand;
         private readonly ZiggyCreatures.Caching.Fusion.IFusionCache _fusionCache;
 
-        public DeleteMsAdUserCommandHandler536413898(Bitai.LDAPGateway.Application.Common.Caching.ICacheInvalidator cacheInvalidator, Bitai.LDAPGateway.Application.Common.Caching.ICacheLevels cacheLevels, FluentValidation.IValidator<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand> validatorOfDeleteMsAdUserCommand, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Common.Caching.DirectoryCache> loggerOfDirectoryCache, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand> loggerForMessage, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider> loggerOfBitaiLdapHelperProvider, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher> loggerOfWolverineDomainEventPublisher, Microsoft.Extensions.Options.IOptionsMonitor<Bitai.LDAPGateway.Infrastructure.Options.LdapServerProfilesOptions> optionsMonitorOfLdapServerProfilesOptions, Wolverine.FluentValidation.IFailureAction<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand> failureActionOfDeleteMsAdUserCommand, ZiggyCreatures.Caching.Fusion.IFusionCache fusionCache)
+        public DeleteMsAdUserCommandHandler536413898(Bitai.LDAPGateway.Application.Common.Caching.ICacheInvalidator cacheInvalidator, Bitai.LDAPGateway.Application.Common.Caching.ICacheLevels cacheLevels, FluentValidation.IValidator<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand> validatorOfDeleteMsAdUserCommand, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory serviceScopeFactory, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Common.Caching.DirectoryCache> loggerOfDirectoryCache, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand> loggerForMessage, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider> loggerOfBitaiLdapHelperProvider, Microsoft.Extensions.Logging.ILogger<Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher> loggerOfWolverineDomainEventPublisher, Microsoft.Extensions.Options.IOptionsMonitor<Bitai.LDAPGateway.Infrastructure.Options.LdapServerProfilesOptions> optionsMonitorOfLdapServerProfilesOptions, Wolverine.FluentValidation.IFailureAction<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand> failureActionOfDeleteMsAdUserCommand, ZiggyCreatures.Caching.Fusion.IFusionCache fusionCache)
         {
             _cacheInvalidator = cacheInvalidator;
             _cacheLevels = cacheLevels;
             _validatorOfDeleteMsAdUserCommand = validatorOfDeleteMsAdUserCommand;
+            _serviceScopeFactory = serviceScopeFactory;
             _loggerOfDirectoryCache = loggerOfDirectoryCache;
             _loggerForMessage = loggerForMessage;
             _loggerOfBitaiLdapHelperProvider = loggerOfBitaiLdapHelperProvider;
@@ -44,9 +47,13 @@ namespace Internal.Generated.WolverineHandlers
         {
             var novellLdapConnectionFactoryAdapter = new Bitai.LDAPHelper.LdapAdapters.Novell.NovellLdapConnectionFactoryAdapter();
             var bitaiLdapHelperProvider = new Bitai.LDAPGateway.Infrastructure.Services.BitaiLdapHelperProvider(_loggerOfBitaiLdapHelperProvider, novellLdapConnectionFactoryAdapter);
+            await using var serviceScope = _serviceScopeFactory.CreateAsyncScope();
+            Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Wolverine.Runtime.ScopedMessageContextHolder>(serviceScope.ServiceProvider).Context = context;
             var directoryCache = new Bitai.LDAPGateway.Application.Common.Caching.DirectoryCache(_fusionCache, _cacheInvalidator, _loggerOfDirectoryCache, _cacheLevels);
             var wolverineDomainEventPublisher = new Bitai.LDAPGateway.Infrastructure.Services.WolverineDomainEventPublisher(context, _loggerOfWolverineDomainEventPublisher);
             var directoryServiceConnector = new Bitai.LDAPGateway.Infrastructure.Services.DirectoryServiceConnector(_optionsMonitorOfLdapServerProfilesOptions, bitaiLdapHelperProvider);
+            // This service has been marked as requiring service location independent of Wolverine's ability to use constructor injection of everything else
+            var accountOperationJournal = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Bitai.LDAPGateway.Application.Common.Interfaces.IAccountOperationJournal>(serviceScope.ServiceProvider);
             // The actual message body
             var deleteMsAdUserCommand = (Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand)context.Envelope.Message;
 
@@ -56,7 +63,7 @@ namespace Internal.Generated.WolverineHandlers
                 System.Diagnostics.Activity.Current?.SetTag("message.handler", "Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommandHandler");
                 System.Diagnostics.Activity.Current?.SetTag("handler.type", "Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommandHandler");
                 await Wolverine.FluentValidation.Internals.FluentValidationExecutor.ExecuteOne<Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommand>(_validatorOfDeleteMsAdUserCommand, _failureActionOfDeleteMsAdUserCommand, deleteMsAdUserCommand).ConfigureAwait(false);
-                var deleteMsAdUserCommandHandler = new Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommandHandler(directoryServiceConnector, wolverineDomainEventPublisher, directoryCache);
+                var deleteMsAdUserCommandHandler = new Bitai.LDAPGateway.Application.Directory.Commands.DeleteMsAdUser.DeleteMsAdUserCommandHandler(directoryServiceConnector, wolverineDomainEventPublisher, directoryCache, accountOperationJournal);
                 
                 // The actual message execution
                 var outgoing1 = await deleteMsAdUserCommandHandler.Handle(deleteMsAdUserCommand, cancellation).ConfigureAwait(false);

@@ -3,6 +3,7 @@ using Bitai.LDAPGateway.Application.Common.Caching;
 using Bitai.LDAPGateway.Application.Common.Interfaces;
 using Bitai.LDAPGateway.Application.Common.Models;
 using Bitai.LDAPGateway.Domain.Enums;
+using Bitai.LDAPGateway.Domain.Events;
 using FluentValidation;
 
 namespace Bitai.LDAPGateway.Application.Directory.Commands.SetMsAdUserPassword;
@@ -34,15 +35,16 @@ public sealed class SetMsAdUserPasswordCommandValidator : AbstractValidator<SetM
 }
 
 /// <summary>Handles <see cref="SetMsAdUserPasswordCommand"/>.</summary>
-public sealed class SetMsAdUserPasswordCommandHandler : DirectoryLdapHandlerBase
+public sealed class SetMsAdUserPasswordCommandHandler : AccountMutationHandlerBase
 {
    private readonly IDirectoryServiceConnector _directoryServiceConnector;
 
    public SetMsAdUserPasswordCommandHandler(
       IDirectoryServiceConnector directoryServiceConnector,
       IDomainEventPublisher domainEventPublisher,
-      DirectoryCache cache)
-      : base(domainEventPublisher, cache)
+      DirectoryCache cache,
+      IAccountOperationJournal journal)
+      : base(domainEventPublisher, cache, journal)
    {
       _directoryServiceConnector = directoryServiceConnector;
    }
@@ -50,9 +52,17 @@ public sealed class SetMsAdUserPasswordCommandHandler : DirectoryLdapHandlerBase
    public Task<Result> Handle(SetMsAdUserPasswordCommand request, CancellationToken cancellationToken)
    {
       var context = new LdapRequestContext(request.ServerProfile, request.CatalogType);
+      // The journal and the event never receive the password (only the MustChangeAtNextLogon flag).
+      var start = new AccountOperationStart(
+         "SetMsAdUserPassword", request.ServerProfile, request.CatalogType, request.IdentifierAttribute, request.Identifier,
+         new AccountEventDetails(MustChangeAtNextLogon: request.MustChangeAtNextLogon));
+
       // No cache invalidation: the password is never returned by any cached read, so no entry can become stale.
-      return ExecuteMutationWithoutInvalidationAsync("SetMsAdUserPassword", context,
+      return ExecuteAccountMutationAsync("SetMsAdUserPassword", context, start,
          () => _directoryServiceConnector.SetMsAdUserPasswordAsync(context, request.IdentifierAttribute, request.Identifier, request.NewPassword, request.MustChangeAtNextLogon, cancellationToken),
+         (ticket, completedUtc, _) => new AccountPasswordChangedDomainEvent(
+            ticket.EventId, request.ServerProfile, request.CatalogType, request.IdentifierAttribute, request.Identifier, completedUtc, request.MustChangeAtNextLogon),
+         invalidateCache: false,
          cancellationToken);
    }
 }

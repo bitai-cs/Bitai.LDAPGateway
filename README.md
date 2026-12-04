@@ -1,6 +1,6 @@
 # Bitai.LDAPGateway
 
-Stateless REST gateway that exposes configured LDAP server profiles: authentication, directory search, user and group lookups, and Microsoft Active Directory provisioning (create, set password, disable, delete).
+REST gateway (stateless unless the account-event feature is enabled, see below) that exposes configured LDAP server profiles: authentication, directory search, user and group lookups, and Microsoft Active Directory provisioning (create, set password, disable, delete).
 
 Built with .NET 10, Clean Architecture (Domain, Application, Infrastructure, Api), Wolverine and FluentValidation.
 
@@ -22,9 +22,15 @@ WolverineFx 6.44.0 (plus `WolverineFx.FluentValidation` and `WolverineFx.Runtime
 - Use `InvokeAsync<TResponse>` when a result is needed; the generic type must match the handler's return type.
 - With `InvokeAsync`, only Retry / Retry-With-Cooldown error policies apply automatically.
 
-### Not yet implemented
+### Account events (RabbitMQ)
 
-- Durable outbox (PostgreSQL) and RabbitMQ transport (`UseRabbitMq`) with at-least-once delivery — approved in plan, pending implementation.
+Create, disable, change-password and delete publish an event to RabbitMQ through a PostgreSQL-backed Wolverine outbox
+(at-least-once). With `RabbitMq:Enabled=false` (Development, Testing, Staging) the gateway stays stateless; in Production the feature
+is always on and needs PostgreSQL and RabbitMQ. See [docs/messaging](docs/messaging/README.md) for the contract, configuration,
+topology, alerts and runbook. The reconciler (recovery of events after a crash) is Phase 2 and not implemented yet.
+
+- Generated handler code must not inline the account journal (`AlwaysUseServiceLocationFor<IAccountOperationJournal>`): it would bake in the implementation registered when `codegen write` ran.
+- `scripts/check-generated-code.sh` is the CI gate for stale generated code.
 
 ## Build and test
 

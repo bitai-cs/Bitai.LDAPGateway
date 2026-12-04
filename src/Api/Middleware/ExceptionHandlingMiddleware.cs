@@ -1,3 +1,4 @@
+using Bitai.LDAPGateway.Application.Common.Exceptions;
 using FluentValidation;
 
 namespace Bitai.LDAPGateway.Api.Middleware;
@@ -29,6 +30,25 @@ public sealed class ExceptionHandlingMiddleware
             status = StatusCodes.Status400BadRequest,
             detail = ex.Message,
             errors = ex.Errors.Select(e => new { e.PropertyName, e.ErrorMessage })
+         });
+      }
+      catch (MessagingUnavailableException ex)
+      {
+         // Raised before the directory is called: nothing changed and the client can retry. Not an unexpected error.
+         _logger.LogWarning(ex, "Account change rejected: the message store is unavailable or the outbound backlog is over its limit.");
+
+         context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+         if (ex.RetryAfter is { } retryAfter)
+         {
+            context.Response.Headers.RetryAfter = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+         }
+
+         await context.Response.WriteAsJsonAsync(new
+         {
+            type = "https://datatracker.ietf.org/doc/html/rfc7807",
+            title = "Account changes are temporarily unavailable",
+            status = StatusCodes.Status503ServiceUnavailable,
+            detail = "The change was not applied. Retry later."
          });
       }
       catch (Exception ex)

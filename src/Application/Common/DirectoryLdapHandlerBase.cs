@@ -18,6 +18,10 @@ public abstract class DirectoryLdapHandlerBase : LdapHandlerBase
         _cache = cache;
     }
 
+    /// <summary>Invalidates the cached reads of the profile; failures are logged by the cache and never thrown.</summary>
+    protected Task InvalidateProfileCacheAsync(string operationName, LdapRequestContext context)
+        => _cache.InvalidateProfileAsync(operationName, context.ServerProfile);
+
     /// <summary>Executes a cached directory query and publishes the operation-completed event.</summary>
     protected async Task<Result<T>> ExecuteCachedQueryAsync<T>(
         string operationName,

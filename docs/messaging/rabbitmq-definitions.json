@@ -1,0 +1,22 @@
+{
+  "_comment": "Example RabbitMQ topology for Bitai.LDAPGateway (declare it with your infrastructure as code; the gateway does not in production). Replace the vhost, users and password hash. Consumers declare their own queues and bindings.",
+  "vhosts": [ { "name": "bitai" } ],
+  "users": [
+    { "name": "ldapgateway-publisher", "password_hash": "<generate with rabbitmqctl hash_password>", "hashing_algorithm": "rabbit_password_hashing_sha256", "tags": [] }
+  ],
+  "permissions": [
+    { "user": "ldapgateway-publisher", "vhost": "bitai", "configure": "^$", "write": "^bitai[.]ldapgateway[.]events$", "read": "^$" }
+  ],
+  "exchanges": [
+    { "name": "bitai.ldapgateway.events", "vhost": "bitai", "type": "topic", "durable": true, "auto_delete": false, "internal": false,
+      "arguments": { "alternate-exchange": "bitai.ldapgateway.events.unrouted" } },
+    { "name": "bitai.ldapgateway.events.unrouted", "vhost": "bitai", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {} }
+  ],
+  "queues": [
+    { "name": "bitai.ldapgateway.events.unrouted", "vhost": "bitai", "durable": true, "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum" } }
+  ],
+  "bindings": [
+    { "source": "bitai.ldapgateway.events.unrouted", "vhost": "bitai", "destination": "bitai.ldapgateway.events.unrouted", "destination_type": "queue", "routing_key": "", "arguments": {} }
+  ]
+}

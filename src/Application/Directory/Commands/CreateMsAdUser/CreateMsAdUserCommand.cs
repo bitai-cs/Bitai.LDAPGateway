@@ -3,6 +3,7 @@ using Bitai.LDAPGateway.Application.Common.Caching;
 using Bitai.LDAPGateway.Application.Common.Interfaces;
 using Bitai.LDAPGateway.Application.Common.Models;
 using Bitai.LDAPGateway.Domain.Enums;
+using Bitai.LDAPGateway.Domain.Events;
 using FluentValidation;
 
 namespace Bitai.LDAPGateway.Application.Directory.Commands.CreateMsAdUser;
@@ -36,20 +37,21 @@ public sealed class CreateMsAdUserCommandValidator : AbstractValidator<CreateMsA
 }
 
 /// <summary>Handles <see cref="CreateMsAdUserCommand"/>.</summary>
-public sealed class CreateMsAdUserCommandHandler : DirectoryLdapHandlerBase
+public sealed class CreateMsAdUserCommandHandler : AccountMutationHandlerBase
 {
     private readonly IDirectoryServiceConnector _directoryServiceConnector;
 
     public CreateMsAdUserCommandHandler(
        IDirectoryServiceConnector directoryServiceConnector,
        IDomainEventPublisher domainEventPublisher,
-       DirectoryCache cache)
-       : base(domainEventPublisher, cache)
+       DirectoryCache cache,
+       IAccountOperationJournal journal)
+       : base(domainEventPublisher, cache, journal)
     {
         _directoryServiceConnector = directoryServiceConnector;
     }
 
-    public Task<Result<LdapEntryDto>> Handle(CreateMsAdUserCommand request, CancellationToken cancellationToken)
+    public async Task<Result<LdapEntryDto>> Handle(CreateMsAdUserCommand request, CancellationToken cancellationToken)
     {
         var context = new LdapRequestContext(request.ServerProfile, request.CatalogType);
         var payload = new CreateMsAdUserDto(
@@ -70,8 +72,22 @@ public sealed class CreateMsAdUserCommandHandler : DirectoryLdapHandlerBase
            request.Mail,
            request.Password);
 
-        return ExecuteMutationAsync("CreateMsAdUser", context,
+        // The new account is identified by its sAMAccountName (or its DN when none was supplied).
+        var identifierAttribute = string.IsNullOrWhiteSpace(request.SAMAccountName)
+           ? LdapIdentifierAttribute.DistinguishedName
+           : LdapIdentifierAttribute.SAMAccountName;
+        var identifier = identifierAttribute == LdapIdentifierAttribute.SAMAccountName ? request.SAMAccountName! : request.DistinguishedName!;
+        var start = new AccountOperationStart(
+           "CreateMsAdUser", request.ServerProfile, request.CatalogType, identifierAttribute, identifier,
+           new AccountEventDetails(SamAccountName: request.SAMAccountName, DistinguishedName: request.DistinguishedName));
+
+        return await ExecuteAccountMutationAsync("CreateMsAdUser", context, start,
            () => _directoryServiceConnector.CreateMsAdUserAsync(context, payload, cancellationToken),
+           (ticket, completedUtc, result) => new AccountCreatedDomainEvent(
+              ticket.EventId, request.ServerProfile, request.CatalogType, identifierAttribute, identifier, completedUtc,
+              request.SAMAccountName ?? result.Value?.samAccountName,
+              request.DistinguishedName ?? result.Value?.distinguishedName),
+           invalidateCache: true,
            cancellationToken);
     }
 }

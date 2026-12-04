@@ -401,7 +401,7 @@ approximate for reconciled ones; routing key normalization and startup failure f
   derived from spike S4 and written back into this plan/ADR (accepted).
 - **S2b (owner, 2026-12-04): no verification of `AccountPasswordChanged` orphans** – published unverified (`Origin=Reconciled`, `Verified=false`); no `pwdLastSet` rule, no previous-state read for passwords.
 - Spike results S1/S1b/S2 recorded in §15; Phase 0 in progress (S3 heartbeat and S4 Outbox limits pending). Follow-ups outside this plan: `pending_tasks.md`.
-- Nothing else open at plan level for S1/S2. Phase 1 implementation has not started.
+- Phase 0 complete (S1, S1b, S2/S2b, S3, S4). **Phase 1 implemented (2026-12-04), see §16.**
 - To verify in the spike: all Wolverine 6.44.0 API names and the shared-transaction behaviour; outbox table used for oldest-age metric.
 
 ## 15. Spike results (written back as the plan requires)
@@ -535,3 +535,45 @@ Caveats: relies on Wolverine's id generator (not a documented contract) -> Phase
 - Gateway mutation rate in production is unknown; thresholds are a starting point and must be revisited with real traffic.
 
 **Phase 0 status: S1, S1b, S2/S2b (decision: no password verification), S3 and S4 are complete.** Phase 1 can start when instructed.
+
+## 16. Phase 1 implementation (branch `feature/20261202-rabbitmq-phase1`)
+
+Scope delivered: plan steps 3-7 (basic flow without reconciler). Docs: `docs/messaging/`.
+
+| Plan step | Delivered |
+|---|---|
+| 3 Domain + handlers | `AccountCreated/Disabled/PasswordChanged/DeletedDomainEvent` (Domain); `AccountMutationHandlerBase` + `IAccountOperationJournal` (Application, no Wolverine reference); the four handlers record the intent, call the directory, invalidate the cache, then confirm. |
+| 4 Infrastructure | Integration events + explicit mapper, `RabbitMqOptions`/`MessageStoreOptions` + validators, `PostgresAccountOperationJournal` (Npgsql; intent + outbox in one transaction), schema initializer, `OutboxBacklogMonitor` (circuit breaker), no-op journal when the feature is off. |
+| 5 Api | `ConfigureAccountEventMessaging` in `UseWolverine`, config defaults, `MessagingUnavailableException` -> 503 + `Retry-After`. |
+| 6 Topology / codegen | `AutoProvision` (Development) declares exchange, alternate exchange and catch-all quorum queue; production topology in `docs/messaging/rabbitmq-definitions.json`; generated handlers regenerated; `scripts/check-generated-code.sh`. |
+| 7 Health / metrics | `/health/messaging` (administrator), custom meter `Bitai.LDAPGateway.Messaging`, thresholds from S4. |
+
+Tests added: 10 handler tests (Application), 59 contract/options/breaker/doc-drift tests (Infrastructure.UnitTests), 11 profile-rule and HTTP tests (Api), and
+**12 integration tests with real PostgreSQL and RabbitMQ** (`tests/Infrastructure.IntegrationTests`): delivery with the wire shape, catch-all queue,
+double confirm, failed operation, outbox-write failure rolls the intent back, PostgreSQL unreachable, broker outage, restart with pending
+outbox, two instances sharing the store, circuit breaker open/close, outbox age derivation, publish-only broker user.
+
+### Decisions and findings during implementation
+
+- **Wolverine inlines services in generated code.** The first regenerated handlers contained `new NoOpAccountOperationJournal()`: with `TypeLoadMode.Static`
+  that would have ignored the runtime configuration and published nothing in Production. Fixed with
+  `opts.CodeGeneration.AlwaysUseServiceLocationFor<IAccountOperationJournal>()` (the handlers resolve it from the container). Covered by the 503
+  functional test, which swaps the journal in the container.
+- **Exception from the directory call leaves the intent `Pending`** (plan 3.3.4 said `Failed`): the outcome is unknown, so the reconciler decides; only a
+  `Result` failure marks `Failed`.
+- **Confirmation failure does not fail the request**: the directory change already happened; the error is logged and counted
+  (`ldap_intent_confirm_failures`) and the intent stays `Pending`. Until Phase 2 the event of that narrow window is not recovered (documented gap).
+- **Confirm/fail ignore the request cancellation token** (the directory call already returned).
+- **Wire format:** Wolverine serializes camelCase (`System.Text.Json` web defaults), `content-type: application/json`, persistent delivery; the AMQP `type`
+  is the stable alias from `[MessageIdentity]` (`bitai.ldapgateway.account.*.v1`). Verified against a real broker.
+- **Least privilege:** `DisableSystemRequestReplyQueueDeclaration()`; a user with `configure ^$`, `write ^<exchange>$`, `read ^$` can publish with the topology declared by IaC (integration test).
+- **Oldest outbox age:** derived from the envelope id (S4); the integration test fails if a Wolverine upgrade changes the id format.
+- **Correlation:** `correlationId` is the W3C trace id of the request when there is an activity, otherwise the `eventId`.
+- `RabbitMq:Enabled` is ignored in Production; Production also requires TLS, a password and `AutoProvision=false`.
+- Deferred to Phase 2 by design: reconciler, lease heartbeat, previous-state snapshots, retention job, `Origin=Reconciled` publishing.
+
+### Open points for the owner
+
+- **CI:** the repository has only `codeql.yml`; no workflow builds/tests or runs `scripts/check-generated-code.sh`. Add one when ready (the integration tests need Docker).
+- The validator test that wrongly expected GC to be valid was corrected (GC is invalid and LC valid for Create).
+

@@ -22,6 +22,9 @@
   <Folder Name="/tests/Domain.UnitTests/">
     <Project Path="tests/Domain.UnitTests/Bitai.LDAPGateway.Domain.UnitTests.csproj" />
   </Folder>
+  <Folder Name="/tests/Infrastructure.IntegrationTests/">
+    <Project Path="tests/Infrastructure.IntegrationTests/Bitai.LDAPGateway.Infrastructure.IntegrationTests.csproj" />
+  </Folder>
   <Folder Name="/tests/Infrastructure.UnitTests/">
     <Project Path="tests/Infrastructure.UnitTests/Bitai.LDAPGateway.Infrastructure.UnitTests.csproj" />
   </Folder>

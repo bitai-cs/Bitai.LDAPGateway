@@ -118,7 +118,7 @@ public sealed class DirectoryCachingTests
             .Setup(c => c.DeleteMsAdUserAsync(It.IsAny<LdapRequestContext>(), It.IsAny<LdapIdentifierAttribute>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result.Success());
 
-        var handler = new DeleteMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache);
+        var handler = new DeleteMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache, support.Journal.Object);
 
         var result = await handler.Handle(new DeleteMsAdUserCommand(Profile, Catalog, IdAttr, "jdoe"), CancellationToken.None);
 
@@ -139,7 +139,7 @@ public sealed class DirectoryCachingTests
             .Setup(c => c.DeleteMsAdUserAsync(It.IsAny<LdapRequestContext>(), It.IsAny<LdapIdentifierAttribute>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result.Failure(Failure));
 
-        var handler = new DeleteMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache);
+        var handler = new DeleteMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache, support.Journal.Object);
 
         var result = await handler.Handle(new DeleteMsAdUserCommand(Profile, Catalog, IdAttr, "jdoe"), CancellationToken.None);
 
@@ -157,7 +157,7 @@ public sealed class DirectoryCachingTests
             .ReturnsAsync(Result.Success());
 
         var searchHandler = new SearchUsersQueryHandler(support.Connector.Object, support.Publisher.Object, support.Cache);
-        var passwordHandler = new SetMsAdUserPasswordCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache);
+        var passwordHandler = new SetMsAdUserPasswordCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache, support.Journal.Object);
         var query = SearchQuery("jdoe");
 
         await searchHandler.Handle(query, CancellationToken.None);
@@ -179,7 +179,7 @@ public sealed class DirectoryCachingTests
             .Setup(c => c.CreateMsAdUserAsync(It.IsAny<LdapRequestContext>(), It.IsAny<CreateMsAdUserDto>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result<LdapEntryDto>.Success(Entry()));
 
-        var handler = new CreateMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache);
+        var handler = new CreateMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache, support.Journal.Object);
         var command = new CreateMsAdUserCommand(Profile, Catalog)
         {
             DistinguishedNameOfContainer = "OU=Users,DC=ie,DC=edu,DC=pe",
@@ -205,7 +205,7 @@ public sealed class DirectoryCachingTests
             .Setup(c => c.DisableMsAdUserAsync(It.IsAny<LdapRequestContext>(), It.IsAny<LdapIdentifierAttribute>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result.Success());
 
-        var handler = new DisableMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache);
+        var handler = new DisableMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache, support.Journal.Object);
 
         var result = await handler.Handle(new DisableMsAdUserCommand(Profile, Catalog, IdAttr, "jdoe", null), CancellationToken.None);
 
@@ -224,7 +224,7 @@ public sealed class DirectoryCachingTests
             .Setup(i => i.InvalidateAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("redis is down"));
 
-        var handler = new DeleteMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache);
+        var handler = new DeleteMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache, support.Journal.Object);
 
         var result = await handler.Handle(new DeleteMsAdUserCommand(Profile, Catalog, IdAttr, "jdoe"), CancellationToken.None);
 
@@ -242,7 +242,7 @@ public sealed class DirectoryCachingTests
             .ReturnsAsync(Result.Success());
 
         var searchHandler = new SearchUsersQueryHandler(support.Connector.Object, support.Publisher.Object, support.Cache);
-        var deleteHandler = new DeleteMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache);
+        var deleteHandler = new DeleteMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache, support.Journal.Object);
         var query = SearchQuery("jdoe");
 
         await searchHandler.Handle(query, CancellationToken.None);
