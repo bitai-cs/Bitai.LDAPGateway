@@ -4,6 +4,28 @@ Stateless REST gateway that exposes configured LDAP server profiles: authenticat
 
 Built with .NET 10, Clean Architecture (Domain, Application, Infrastructure, Api), Wolverine and FluentValidation.
 
+## Wolverine
+
+WolverineFx 6.44.0 (plus `WolverineFx.FluentValidation` and `WolverineFx.RuntimeCompilation` in Debug) is used as the in-process mediator and messaging backbone.
+
+- **Host**: `builder.Host.UseWolverine()` in `src/Api`. Production runs with Static code generation (`TypeLoadMode.Static` + `AssertAllPreGeneratedTypesExist`); the generated handler pipeline is committed under `src/Api/Internal/Generated/WolverineHandlers/` (via `dotnet run -- codegen write`).
+- **Discovery**: handlers are discovered by convention (`*Handler` + `Handle`) in the Application and Infrastructure assemblies.
+- **Dispatch**: controllers go through `IMessageBus.InvokeAsync<Result<T>>(message, cancellationToken)`.
+- **Validation**: Wolverine FluentValidation middleware (`opts.UseFluentValidation()`); failures surface as `FluentValidation.ValidationException` and are mapped to 400 by the centralized `ExceptionHandlingMiddleware`.
+- **Logging**: custom `ResultLoggingMiddleware` + `ResultLoggingPolicy` (Wolverine handler policy) feed the handler's `Result` return value to the log.
+
+### Wolverine considerations
+
+- Domain never references Wolverine; Application references only the core `WolverineFx` package (pragmatic profile).
+- Handlers must be public and end with `Handler`; open generics are not supported.
+- New handlers require re-running `codegen write`; CI should fail if `Internal/Generated` changes. Deleting a generated file breaks the build; adding one without regenerating fails at runtime with `IndeterminateRoutesException`.
+- Use `InvokeAsync<TResponse>` when a result is needed; the generic type must match the handler's return type.
+- With `InvokeAsync`, only Retry / Retry-With-Cooldown error policies apply automatically.
+
+### Not yet implemented
+
+- Durable outbox (PostgreSQL) and RabbitMQ transport (`UseRabbitMq`) with at-least-once delivery — approved in plan, pending implementation.
+
 ## Build and test
 
 ```

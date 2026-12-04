@@ -24,7 +24,7 @@ public sealed class CreateMsAdUserCommandValidator : AbstractValidator<CreateMsA
     public CreateMsAdUserCommandValidator()
     {
         RuleFor(x => x.ServerProfile).NotEmpty();
-        RuleFor(x => x.CatalogType).NotEqual(CatalogType.LC).WithMessage("Cannot create user accounts in the global catalog of the LDAP server.");
+        RuleFor(x => x.CatalogType).NotEqual(CatalogType.GC).WithMessage("Cannot create user accounts in the global catalog of the LDAP server.");
 
         RuleFor(x => x.DistinguishedName).NotEmpty();
         RuleFor(x => x.DistinguishedNameOfContainer).NotEmpty();
