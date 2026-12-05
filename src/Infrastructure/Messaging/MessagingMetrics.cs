@@ -25,6 +25,8 @@ public static class MessagingMetrics
     public static readonly Counter<long> PublishFlushFailures =
         Meter.CreateCounter<long>("rabbitmq_publish_failures", description: "Immediate relay of a committed event failed; the outbox keeps it and retries.");
 
+    public static readonly Counter<long> IntentsMissingOnConfirm =
+        Meter.CreateCounter<long>("ldap_intents_missing_on_confirm", description: "A directory change completed but its intent had been deleted, so its event was lost. Alert.");
     public static readonly Counter<long> ReconcilerPicked =
         Meter.CreateCounter<long>("reconciler_picked_count", description: "Open intents taken by a reconciler.");
     public static readonly Counter<long> ReconcilerConfirmed =

@@ -47,6 +47,33 @@ public sealed class ReconciliationFlowTests(ContainersFixture containers) : IAsy
     }
 
     [Fact]
+    public async Task TheCacheIsInvalidatedBeforeTheRecoveredEventIsCommitted()
+    {
+        await using var service = await MessagingHarness.StartAsync(containers);
+        await using var consumer = await BrokerConsumer.BindAsync(service.Names.Exchange, "account.#");
+
+        service.Probe.Show("jdoe", Found(disabled: false));
+        var (ticket, _) = await service.BeginAsync();
+        service.Probe.Show("jdoe", Found(disabled: true));
+        await service.ExpireLeaseAsync(ticket.EventId);
+
+        string? statusWhenInvalidated = null;
+        long outboxWhenInvalidated = -1;
+        service.Cache.OnInvalidate = async () =>
+        {
+            statusWhenInvalidated = await service.IntentStatusAsync(ticket.EventId);
+            outboxWhenInvalidated = await service.OutboxCountAsync();
+        };
+
+        await service.Reconciler.ReconcileBatchAsync(CancellationToken.None);
+
+        // At that moment the event was not yet in the outbox, so no consumer could have reacted to it.
+        Assert.Equal("Processing", statusWhenInvalidated);
+        Assert.Equal(0, outboxWhenInvalidated);
+        Assert.Single(await consumer.DrainAsync(1, Slow));
+    }
+
+    [Fact]
     public async Task ThePreviousState_IsRecordedBeforeTheDirectoryCall_ForDisableAndDeleteOnly()
     {
         await using var service = await MessagingHarness.StartAsync(containers);
@@ -248,7 +275,15 @@ public sealed class ReconciliationFlowTests(ContainersFixture containers) : IAsy
 
         Assert.Equal("Confirmed", await service.IntentStatusAsync(ticket.EventId));
         Assert.False(await service.IsAmbiguousAsync(ticket.EventId));
-        Assert.Single(await consumer.DrainAsync(1, Slow));
+
+        // The event of the operation that really ran (a Create), published directly, not as a recovery.
+        var message = Assert.Single(await consumer.DrainAsync(1, Slow));
+        var body = Parse(message.Body);
+        Assert.Equal("account.edu.lc.created", message.RoutingKey);
+        Assert.Equal("bitai.ldapgateway.account.created.v1", message.Properties.Type);
+        Assert.Equal("AccountCreated", body.GetProperty("eventType").GetString());
+        Assert.Equal("Direct", body.GetProperty("origin").GetString());
+        Assert.Equal(ticket.EventId, body.GetProperty("eventId").GetGuid());
         Assert.Empty(await consumer.DrainAsync(1, TimeSpan.FromSeconds(3)));
     }
 
@@ -308,6 +343,39 @@ public sealed class ReconciliationFlowTests(ContainersFixture containers) : IAsy
     }
 
     [Fact]
+    public async Task ALongBatch_KeepsTheLeaseOfEveryIntentValidUntilItsTurn_SoNobodyElseReclaimsIt()
+    {
+        // 3 intents x 3 s of directory time = 9 s, longer than the 6 s lease granted when the batch is claimed.
+        await using var service = await MessagingHarness.StartAsync(containers, overrides: new()
+        {
+            ["MessageStore:Reconciler:Lease"] = "00:00:06",
+            ["MessageStore:Reconciler:DirectoryTimeoutSeconds"] = "5"
+        });
+        await using var consumer = await BrokerConsumer.BindAsync(service.Names.Exchange, "account.#");
+
+        var ids = new List<Guid>();
+        for (var i = 0; i < 3; i++)
+        {
+            var (ticket, _) = await service.BeginAsync(identifier: $"slow{i}");
+            await service.ExpireLeaseAsync(ticket.EventId);
+            ids.Add(ticket.EventId);
+        }
+
+        service.Probe.Custom = async (_, ct) => { await Task.Delay(TimeSpan.FromSeconds(3), ct); return Found(disabled: true); };
+
+        var first = service.Reconciler.ReconcileBatchAsync(CancellationToken.None);
+        await Task.Delay(TimeSpan.FromSeconds(7));                                   // the claim lease (6 s) is over by now
+        var second = await service.Reconciler.ReconcileBatchAsync(CancellationToken.None);   // another instance polling
+        await first;
+
+        Assert.Equal(0, second);                                                      // nothing was reclaimed
+        var delivered = (await consumer.DrainAsync(3, Slow)).Select(m => Parse(m.Body).GetProperty("eventId").GetGuid()).ToList();
+        Assert.True(ids.ToHashSet().SetEquals(delivered));
+        Assert.Equal(3, delivered.Distinct().Count());
+        Assert.Equal(3, await service.ScalarAsync<long>($"select count(*) from {service.Names.Schema}.ldap_operation_intent where status = 'Confirmed' and attempt_count = 1"));
+    }
+
+    [Fact]
     public async Task TheBackgroundReconciler_RecoversAnOrphanWithoutAnyoneCallingIt()
     {
         await using var service = await MessagingHarness.StartAsync(containers, overrides: new()
@@ -346,6 +414,84 @@ public sealed class ReconciliationFlowTests(ContainersFixture containers) : IAsy
     }
 
     // Retention
+
+    [Fact]
+    public async Task AnAbandonedIntent_IsKeptForSevenDaysAfterItWasAbandoned_NotAfterItWasCreated()
+    {
+        await using var service = await MessagingHarness.StartAsync(containers);
+        await using var consumer = await BrokerConsumer.BindAsync(service.Names.Exchange, "account.#");
+
+        // Created long ago, abandoned just now.
+        var (ticket, start) = await service.BeginAsync(operation: "CreateMsAdUser", details: new AccountEventDetails("jdoe"));
+        service.Probe.Show("jdoe", AccountProbeResult.NotFound);
+        await service.ExpireLeaseAsync(ticket.EventId);
+        await service.Reconciler.ReconcileBatchAsync(CancellationToken.None);
+        await service.AgeAsync(ticket.EventId, TimeSpan.FromDays(30));
+
+        Assert.Equal(0, await service.Reconciler.PurgeClosedIntentsAsync(CancellationToken.None));
+
+        // A handler that was still running finishes: its first-hand evidence is recorded and published.
+        await service.CompleteAsync(ticket, start);
+        Assert.Equal("Confirmed", await service.IntentStatusAsync(ticket.EventId));
+        Assert.Single(await consumer.DrainAsync(1, Slow));
+    }
+
+    [Fact]
+    public async Task AnIntentThatStayedOpenLongerThanTheRetention_IsNotPurgedRightAfterItIsAbandoned()
+    {
+        await using var service = await MessagingHarness.StartAsync(containers);
+
+        var (ticket, _) = await service.BeginAsync(operation: "CreateMsAdUser", details: new AccountEventDetails("jdoe"));
+        service.Probe.Show("jdoe", AccountProbeResult.NotFound);
+        await service.AgeAsync(ticket.EventId, TimeSpan.FromDays(30));          // open for 30 days
+        await service.ExpireLeaseAsync(ticket.EventId);
+        await service.ExecuteAsync($"update {service.Names.Schema}.ldap_operation_intent set last_attempt_utc = now() - interval '20 days' where event_id = '{ticket.EventId}'");
+
+        await service.Reconciler.ReconcileBatchAsync(CancellationToken.None);   // abandons it now
+
+        Assert.Equal("Abandoned", await service.IntentStatusAsync(ticket.EventId));
+        Assert.Equal(0, await service.Reconciler.PurgeClosedIntentsAsync(CancellationToken.None));
+        Assert.Equal(1, await service.IntentCountAsync());                      // kept for review
+        Assert.True(await service.ScalarAsync<bool>($"select last_attempt_utc > now() - interval '1 minute' from {service.Names.Schema}.ldap_operation_intent where event_id = '{ticket.EventId}'"));
+    }
+
+    [Fact]
+    public async Task TheStuckIntentsGauge_RisesWhileTheDirectoryCannotBeChecked_AndFallsBackToZeroOnceRecovered()
+    {
+        await using var service = await MessagingHarness.StartAsync(containers, overrides: new() { ["MessageStore:Reconciler:AlertAfterAttempts"] = "2" });
+
+        service.Probe.Show("jdoe", Found(disabled: false));
+        var (ticket, _) = await service.BeginAsync();
+        service.Probe.Show("jdoe", AccountProbeResult.Unknown);                    // the directory does not answer
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            await service.ExpireLeaseAsync(ticket.EventId);
+            await service.Reconciler.ReconcileBatchAsync(CancellationToken.None);
+        }
+
+        await service.Monitor.RefreshAsync(CancellationToken.None);
+        Assert.Equal(1, service.Monitor.Snapshot.StuckIntents);
+
+        service.Probe.Show("jdoe", Found(disabled: true));                         // it recovers
+        await service.ExpireLeaseAsync(ticket.EventId);
+        await service.Reconciler.ReconcileBatchAsync(CancellationToken.None);
+
+        await service.Monitor.RefreshAsync(CancellationToken.None);
+        Assert.Equal(0, service.Monitor.Snapshot.StuckIntents);                    // the alert resolves by itself
+    }
+
+    [Fact]
+    public async Task AConfirmationForAnIntentThatNoLongerExists_IsNotSilent_AndDoesNotThrow()
+    {
+        await using var service = await MessagingHarness.StartAsync(containers);
+        var (ticket, start) = await service.BeginAsync();
+        await service.ExecuteAsync($"delete from {service.Names.Schema}.ldap_operation_intent where event_id = '{ticket.EventId}'");
+
+        await service.CompleteAsync(ticket, start);   // must not fail the request
+
+        Assert.Equal(0, await service.OutboxCountAsync());
+    }
 
     [Fact]
     public async Task Retention_DeletesClosedIntentsAfterSevenDays_AndNeverTheOpenOnes()

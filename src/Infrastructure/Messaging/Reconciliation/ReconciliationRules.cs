@@ -27,6 +27,14 @@ public sealed record ReconciliationDecision(
     public bool Verified => Action == ReconciliationAction.Confirm && !Ambiguous;
 }
 
+/// <summary>How far apart the directory and database clocks may be, and how much older an account may look and still be ours.</summary>
+/// <param name="ClockSkew">Accounts up to this much older than the intent count as created after it (also covers the 1-second resolution of <c>whenCreated</c>).</param>
+/// <param name="AmbiguousWindow">Accounts older than <paramref name="ClockSkew"/> but within this window are published as ambiguous instead of abandoned.</param>
+public sealed record ReconciliationTolerances(TimeSpan ClockSkew, TimeSpan AmbiguousWindow)
+{
+    public static ReconciliationTolerances Default { get; } = new(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5));
+}
+
 /// <summary>
 /// Decides, from what the directory shows now and what was recorded before the call, whether an operation whose
 /// outcome is unknown actually happened (plan section 3.4). Heuristic, not a causal proof: another actor producing the
@@ -34,14 +42,14 @@ public sealed record ReconciliationDecision(
 /// </summary>
 public static class ReconciliationRules
 {
-    /// <summary><c>whenCreated</c> has 1-second resolution and the directory clock may differ from the database clock.</summary>
-    public static readonly TimeSpan CreateTolerance = TimeSpan.FromSeconds(2);
 
     /// <summary>Password changes are never verified (spike S2b): no directory read is needed.</summary>
     public static bool NeedsDirectoryCheck(string operation) => operation != AccountOperations.SetPassword;
 
-    public static ReconciliationDecision Decide(IntentRecord intent, AccountProbeResult? probe)
+    public static ReconciliationDecision Decide(IntentRecord intent, AccountProbeResult? probe, ReconciliationTolerances? tolerances = null)
     {
+        tolerances ??= ReconciliationTolerances.Default;
+
         if (intent.Operation == AccountOperations.SetPassword)
         {
             // Owner decision S2b: publish unverified. A spurious "password changed" notice is cheap, a lost one is not.
@@ -56,14 +64,14 @@ public static class ReconciliationRules
 
         return intent.Operation switch
         {
-            AccountOperations.Create => DecideCreate(intent, probe),
+            AccountOperations.Create => DecideCreate(intent, probe, tolerances),
             AccountOperations.Disable => DecideDisable(intent, probe),
             AccountOperations.Delete => DecideDelete(intent, probe),
             _ => new ReconciliationDecision(ReconciliationAction.Abandon, false, null, $"Unknown operation '{intent.Operation}'.")
         };
     }
 
-    private static ReconciliationDecision DecideCreate(IntentRecord intent, AccountProbeResult probe)
+    private static ReconciliationDecision DecideCreate(IntentRecord intent, AccountProbeResult probe, ReconciliationTolerances tolerances)
     {
         if (probe.Outcome == AccountProbeOutcome.NotFound)
         {
@@ -76,9 +84,19 @@ public static class ReconciliationRules
                 "The account exists but its creation time could not be read.");
         }
 
-        // An account that already existed before the intent was not created by it: no event, a person must look.
-        return created >= intent.CreatedUtc - CreateTolerance
-            ? new ReconciliationDecision(ReconciliationAction.Confirm, false, created, "The account was created after the intent was recorded.")
+        // The directory clock and the database clock are different clocks. Inside the skew tolerance the account is
+        // taken as ours; slightly older may still be ours with a larger skew (ambiguous: published, unverified);
+        // clearly older already existed, was not created by this operation, and a person must look.
+        var age = intent.CreatedUtc - created;   // positive when the account is older than the intent
+
+        if (age <= tolerances.ClockSkew)
+        {
+            return new ReconciliationDecision(ReconciliationAction.Confirm, false, created, "The account was created after the intent was recorded.");
+        }
+
+        return age <= tolerances.AmbiguousWindow
+            ? new ReconciliationDecision(ReconciliationAction.Confirm, Ambiguous: true, created,
+                "The account is slightly older than the intent; it may be ours if the directory clock runs behind.")
             : new ReconciliationDecision(ReconciliationAction.Abandon, false, null, "The account existed before the intent was recorded.");
     }
 

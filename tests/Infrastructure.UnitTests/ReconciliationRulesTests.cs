@@ -1,4 +1,6 @@
 using Bitai.LDAPGateway.Application.Common.Interfaces;
+using Bitai.LDAPGateway.Application.Common.Models;
+using Moq;
 using Bitai.LDAPGateway.Domain.Enums;
 using Bitai.LDAPGateway.Domain.Events;
 using Bitai.LDAPGateway.Infrastructure.Messaging.Intents;
@@ -35,8 +37,33 @@ public sealed class ReconciliationRulesTests
     public void Create_CreationTimeIsTruncatedToTheSecond_SoTheToleranceAcceptsIt()
     {
         var decision = ReconciliationRules.Decide(Intent(AccountOperations.Create), Found(created: Created.AddSeconds(-1.5)));
+        Assert.False(decision.Ambiguous);
 
         Assert.Equal(ReconciliationAction.Confirm, decision.Action);
+    }
+
+    [Theory]
+    [InlineData(10)]    // directory clock 10 s behind: beyond the skew tolerance
+    [InlineData(120)]
+    [InlineData(299)]
+    public void Create_AccountSlightlyOlderThanTheIntent_MayBeClockSkew_SoItIsPublishedAsAmbiguous_NotLost(int secondsOlder)
+    {
+        var decision = ReconciliationRules.Decide(Intent(AccountOperations.Create), Found(created: Created.AddSeconds(-secondsOlder)));
+
+        Assert.Equal(ReconciliationAction.Confirm, decision.Action);
+        Assert.True(decision.Ambiguous);
+        Assert.False(decision.Verified);
+    }
+
+    [Fact]
+    public void Create_TheTolerancesAreConfigurable()
+    {
+        var wide = new ReconciliationTolerances(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10));
+        var narrow = new ReconciliationTolerances(TimeSpan.Zero, TimeSpan.Zero);
+        var older = Found(created: Created.AddSeconds(-30));
+
+        Assert.False(ReconciliationRules.Decide(Intent(AccountOperations.Create), older, wide).Ambiguous);
+        Assert.Equal(ReconciliationAction.Abandon, ReconciliationRules.Decide(Intent(AccountOperations.Create), older, narrow).Action);
     }
 
     [Fact]
@@ -209,9 +236,24 @@ public sealed class ReconciliationRulesTests
         var utc = new DateTime(2026, 12, 4, 1, 49, 41, DateTimeKind.Utc);
 
         Assert.Equal(utc, DirectoryAccountStateProbe.ToUtc(utc));
-        Assert.Equal(utc, DirectoryAccountStateProbe.ToUtc(utc.ToLocalTime()));
         Assert.Equal(utc, DirectoryAccountStateProbe.ToUtc(DateTime.SpecifyKind(utc, DateTimeKind.Unspecified)));
         Assert.Equal(DateTimeKind.Utc, DirectoryAccountStateProbe.ToUtc(utc.ToLocalTime()).Kind);
+        Assert.Equal(utc, DirectoryAccountStateProbe.ToUtc(utc.ToLocalTime()));   // whatever zone the host runs in
+    }
+
+    [Theory]
+    [InlineData(-5, "2026-12-03T20:49:41", "2026-12-04T01:49:41")]   // the offset observed on the test server
+    [InlineData(2, "2026-12-04T03:49:41", "2026-12-04T01:49:41")]
+    [InlineData(0, "2026-12-04T01:49:41", "2026-12-04T01:49:41")]
+    public void ALocalWhenCreated_IsShiftedByTheOffsetOfItsZone_NotJustRelabelled(int offsetHours, string local, string expectedUtc)
+    {
+        var zone = TimeZoneInfo.CreateCustomTimeZone("test", TimeSpan.FromHours(offsetHours), "test", "test");
+        var value = DateTime.SpecifyKind(DateTime.Parse(local, System.Globalization.CultureInfo.InvariantCulture), DateTimeKind.Local);
+
+        var result = DirectoryAccountStateProbe.ToUtc(value, zone);
+
+        Assert.Equal(DateTime.Parse(expectedUtc, System.Globalization.CultureInfo.InvariantCulture), result);
+        Assert.Equal(DateTimeKind.Utc, result.Kind);
     }
 
     // Heartbeat: best effort, never throws, stops with the call
@@ -254,13 +296,71 @@ public sealed class ReconciliationRulesTests
     public async Task Heartbeat_DoesNotBlockTheCaller_WhenARenewalHangs()
     {
         var gate = new TaskCompletionSource();
-        var heartbeat = new LeaseHeartbeat(TimeSpan.FromMilliseconds(20), async ct => await gate.Task.WaitAsync(ct), NullLogger.Instance, Guid.NewGuid());
+        var entered = new TaskCompletionSource();
+        var cancelled = new TaskCompletionSource();
+        var heartbeat = new LeaseHeartbeat(TimeSpan.FromMilliseconds(20), async ct =>
+        {
+            entered.TrySetResult();
+            try { await gate.Task.WaitAsync(ct); }
+            catch (OperationCanceledException) { cancelled.TrySetResult(); throw; }
+        }, NullLogger.Instance, Guid.NewGuid());
 
         heartbeat.Start();
-        await Task.Delay(100);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));   // a renewal is really in flight (and stuck)
 
         var started = DateTime.UtcNow;
         heartbeat.Dispose(); // the directory call returned: a hung renewal must not delay the request
+
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(1));
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5)); // and it is told to stop, not left running
+    }
+}
+
+public sealed class DirectoryAccountStateProbeLoggingTests
+{
+    private sealed class CapturingLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Lines.Add(formatter(state, exception) + (exception is null ? "" : " | " + exception));
+    }
+
+    private const string Identifier = "jdoe.secret.account";
+
+    [Fact]
+    public async Task AFailedDirectoryRead_NeverLogsTheAccountIdentifier()
+    {
+        var connector = new Moq.Mock<IDirectoryServiceConnector>();
+        connector
+            .Setup(c => c.GetUserAsync(It.IsAny<LdapRequestContext>(), It.IsAny<LdapIdentifierAttribute>(), It.IsAny<string>(), It.IsAny<LdapEntryAttributeSet>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result<LdapEntryDto?>.Failure(new Error("bad_gateway", $"failed to retrieve directory user for identifier {Identifier}", 502)));
+        var logger = new CapturingLogger<DirectoryAccountStateProbe>();
+
+        var result = await new DirectoryAccountStateProbe(connector.Object, logger)
+            .ProbeAsync("EDU", CatalogType.LC, LdapIdentifierAttribute.SAMAccountName, Identifier, CancellationToken.None);
+
+        Assert.Equal(AccountProbeOutcome.Unknown, result.Outcome);
+        Assert.NotEmpty(logger.Lines);
+        Assert.All(logger.Lines, line => Assert.DoesNotContain(Identifier, line));
+        Assert.Contains(logger.Lines, line => line.Contains("bad_gateway"));
+    }
+
+    [Fact]
+    public async Task AnExceptionFromTheDirectory_NeverLogsItsMessageOrTheIdentifier()
+    {
+        var connector = new Moq.Mock<IDirectoryServiceConnector>();
+        connector
+            .Setup(c => c.GetUserAsync(It.IsAny<LdapRequestContext>(), It.IsAny<LdapIdentifierAttribute>(), It.IsAny<string>(), It.IsAny<LdapEntryAttributeSet>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException($"search for CN={Identifier},DC=x failed"));
+        var logger = new CapturingLogger<DirectoryAccountStateProbe>();
+
+        var result = await new DirectoryAccountStateProbe(connector.Object, logger)
+            .ProbeAsync("EDU", CatalogType.LC, LdapIdentifierAttribute.SAMAccountName, Identifier, CancellationToken.None);
+
+        Assert.Equal(AccountProbeOutcome.Unknown, result.Outcome);
+        Assert.All(logger.Lines, line => Assert.DoesNotContain(Identifier, line));
+        Assert.Contains(logger.Lines, line => line.Contains(nameof(InvalidOperationException)));
     }
 }

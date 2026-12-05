@@ -177,7 +177,15 @@ public sealed class MessagingHarness : IAsyncDisposable
     public async Task CompleteAsync(AccountOperationTicket ticket, AccountOperationStart start, bool includeReason = true)
     {
         await using var scope = _host.Services.CreateAsyncScope();
-        var domainEvent = new AccountDisabledDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, DateTime.UtcNow, includeReason ? "test" : null);
+        // The completion event of the operation that was started (independent of the production rebuild in the reconciler).
+        var now = DateTime.UtcNow;
+        AccountDomainEvent domainEvent = start.Operation switch
+        {
+            "CreateMsAdUser" => new AccountCreatedDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, now, start.Details.SamAccountName, start.Details.DistinguishedName),
+            "SetMsAdUserPassword" => new AccountPasswordChangedDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, now, start.Details.MustChangeAtNextLogon ?? false),
+            "DeleteMsAdUser" => new AccountDeletedDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, now, start.Details.DistinguishedName),
+            _ => new AccountDisabledDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, now, includeReason ? "test" : null)
+        };
         await scope.ServiceProvider.GetRequiredService<IAccountOperationJournal>().CompleteAsync(ticket, domainEvent, CancellationToken.None);
     }
 
@@ -346,11 +354,14 @@ public sealed class RecordingInvalidator : IProfileCacheInvalidator
 {
     private readonly List<(string Operation, string Profile)> _calls = [];
 
+    /// <summary>Runs when an invalidation is requested, to observe the world at that exact moment.</summary>
+    public Func<Task>? OnInvalidate { get; set; }
+
     public IReadOnlyList<(string Operation, string Profile)> Calls { get { lock (_calls) return [.. _calls]; } }
 
-    public Task InvalidateProfileAsync(string operationName, string serverProfile)
+    public async Task InvalidateProfileAsync(string operationName, string serverProfile)
     {
         lock (_calls) _calls.Add((operationName, serverProfile));
-        return Task.CompletedTask;
+        if (OnInvalidate is not null) await OnInvalidate();
     }
 }

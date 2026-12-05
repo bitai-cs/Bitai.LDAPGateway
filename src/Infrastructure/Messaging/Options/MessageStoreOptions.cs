@@ -110,6 +110,18 @@ public sealed class ReconcilerOptions
 
     public TimeSpan RetentionInterval { get; set; } = TimeSpan.FromHours(1);
 
+    /// <summary>
+    /// Clock difference tolerated between the directory and the database when deciding whether a Create produced the
+    /// account: an account up to this much older than the intent still counts as created by it.
+    /// </summary>
+    public TimeSpan CreateClockSkew { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Accounts older than <see cref="CreateClockSkew"/> but within this window are published as ambiguous
+    /// (<c>verified=false</c>) instead of abandoned: a larger skew than expected must not lose the event of a real Create.
+    /// </summary>
+    public TimeSpan CreateAmbiguousWindow { get; set; } = TimeSpan.FromMinutes(5);
+
     /// <summary>Seconds the directory may take to answer one check before it counts as unreachable.</summary>
     public int DirectoryTimeoutSeconds { get; set; } = 10;
 }

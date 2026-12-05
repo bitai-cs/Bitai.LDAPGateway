@@ -49,7 +49,8 @@ public sealed class PostgresAccountOperationJournal : IAccountOperationJournal
         _logger = logger;
     }
 
-    private string Table => $"{_options.Schema}.{IntentSchema.TableName}";
+    // Identifier validated and quoted by SqlIdentifier; every value in the statements is a parameter.
+    private string Table => SqlIdentifier.Qualify(_options.Schema, IntentSchema.TableName);
 
     public async Task<AccountOperationTicket> BeginAsync(AccountOperationStart start, CancellationToken cancellationToken)
     {
@@ -134,8 +135,7 @@ public sealed class PostgresAccountOperationJournal : IAccountOperationJournal
 
             if (relay is null)
             {
-                // Already confirmed (the reconciler won the race): the event exists, do not enqueue it twice.
-                _logger.LogInformation("Intent {EventId} was already closed; no event enqueued.", ticket.EventId);
+                await LogWhyNothingWasEnqueuedAsync(ticket, cancellationToken);
             }
         }
         catch (Exception ex)
@@ -189,6 +189,39 @@ public sealed class PostgresAccountOperationJournal : IAccountOperationJournal
             _logger.LogWarning(ex, "Could not mark intent {EventId} as failed; it stays pending.", ticket.EventId);
         }
     }
+    /// <summary>
+    /// The confirmation matched no open intent. Usually the reconciler won the race (the event exists). If the row is gone
+    /// the directory change has no event and nothing can recover it, which must be loud.
+    /// </summary>
+    private async Task LogWhyNothingWasEnqueuedAsync(AccountOperationTicket ticket, CancellationToken cancellationToken)
+    {
+        string? status = null;
+
+        try
+        {
+            await using var command = _dataSource.CreateCommand($"select status from {Table} where event_id = @eventId");
+            command.CommandTimeout = _options.CommandTimeoutSeconds;
+            command.Parameters.AddWithValue("eventId", ticket.EventId);
+            status = await command.ExecuteScalarAsync(cancellationToken) as string;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Intent {EventId} matched no open row and its state could not be read.", ticket.EventId);
+            return;
+        }
+
+        if (status is null)
+        {
+            MessagingMetrics.IntentsMissingOnConfirm.Add(1);
+            _logger.LogError("Intent {EventId} no longer exists, so the event of a completed directory change was NOT published. It was deleted by retention while the request was still running.", ticket.EventId);
+        }
+        else
+        {
+            // Already confirmed (the reconciler won the race): the event exists, do not enqueue it twice.
+            _logger.LogInformation("Intent {EventId} was already {Status}; no event enqueued.", ticket.EventId, status);
+        }
+    }
+
     public IDisposable StartHeartbeat(AccountOperationTicket ticket)
     {
         var interval = _options.IntentLease / 3;

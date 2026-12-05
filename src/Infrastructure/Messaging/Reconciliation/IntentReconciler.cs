@@ -47,7 +47,8 @@ public sealed class IntentReconciler : BackgroundService
         _logger = logger;
     }
 
-    private string Table => $"{_options.Schema}.{IntentSchema.TableName}";
+    // Identifier validated and quoted by SqlIdentifier; every value in the statements is a parameter.
+    private string Table => SqlIdentifier.Qualify(_options.Schema, IntentSchema.TableName);
     private ReconcilerOptions Settings => _options.Reconciler;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -108,6 +109,14 @@ public sealed class IntentReconciler : BackgroundService
 
                 try
                 {
+                    // The batch is claimed in one statement but checked one intent at a time: the lease granted at claim
+                    // time may be spent by the time this intent's turn comes. Renew it just before the work.
+                    if (!await RenewLeaseAsync(intent, cancellationToken))
+                    {
+                        _logger.LogInformation("Intent {EventId} was taken over or closed before its turn; skipped.", intent.EventId);
+                        continue;
+                    }
+
                     await ReconcileAsync(intent, probe, cache, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -130,6 +139,21 @@ public sealed class IntentReconciler : BackgroundService
         }
     }
 
+    /// <summary>Extends the reconciler's own lease; false when the intent is no longer held by this token (fenced).</summary>
+    private async Task<bool> RenewLeaseAsync(IntentRecord intent, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand($"""
+            update {Table} set lease_until_utc = now() + make_interval(secs => @leaseSeconds)
+             where event_id = @eventId and lease_token = @leaseToken and status = 'Processing'
+            """);
+        command.CommandTimeout = _options.CommandTimeoutSeconds;
+        command.Parameters.AddWithValue("leaseSeconds", Settings.Lease.TotalSeconds);
+        command.Parameters.AddWithValue("eventId", intent.EventId);
+        command.Parameters.AddWithValue("leaseToken", intent.LeaseToken);
+
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
     private async Task ReconcileAsync(IntentRecord intent, IAccountStateProbe probe, IProfileCacheInvalidator? cache, CancellationToken cancellationToken)
     {
         AccountProbeResult? observed = null;
@@ -149,7 +173,7 @@ public sealed class IntentReconciler : BackgroundService
             }
         }
 
-        var decision = ReconciliationRules.Decide(intent, observed);
+        var decision = ReconciliationRules.Decide(intent, observed, new ReconciliationTolerances(Settings.CreateClockSkew, Settings.CreateAmbiguousWindow));
 
         switch (decision.Action)
         {
@@ -174,6 +198,15 @@ public sealed class IntentReconciler : BackgroundService
             TraceParent: null,
             Origin: AccountIntegrationEvent.OriginReconciled,
             Verified: decision.Verified);
+
+        // The cache invalidation that died with the original request. It must happen BEFORE the event is committed to the
+        // outbox: once committed, Wolverine may relay it at any moment and a consumer reacting to it would read a stale
+        // entry. Invalidating twice (a retry after a crash, or losing the race below) is harmless. A password change
+        // cannot alter a cached read.
+        if (cache is not null && intent.Operation != AccountOperations.SetPassword)
+        {
+            await cache.InvalidateProfileAsync(intent.Operation, intent.Profile);
+        }
 
         // Fenced: only the reconciler that still holds the lease may confirm, and only from Processing.
         var relay = await _confirmer.ConfirmAsync(domainEvent, envelope, update =>
@@ -201,12 +234,6 @@ public sealed class IntentReconciler : BackgroundService
             "Recovered the event of {Operation} intent {EventId} (profile {Profile}); ambiguous={Ambiguous}. {Reason}",
             intent.Operation, intent.EventId, intent.Profile, decision.Ambiguous, decision.Reason);
 
-        // The cache invalidation that died with the original request. A password change cannot alter a cached read.
-        if (cache is not null && intent.Operation != AccountOperations.SetPassword)
-        {
-            await cache.InvalidateProfileAsync(intent.Operation, intent.Profile);
-        }
-
         try
         {
             await relay.FlushAsync();
@@ -220,8 +247,10 @@ public sealed class IntentReconciler : BackgroundService
 
     private async Task AbandonAsync(IntentRecord intent, ReconciliationDecision decision, CancellationToken cancellationToken)
     {
+        // last_attempt_utc doubles as the closing time of an abandoned intent (the other closed states have their own
+        // timestamp): retention counts from it, so the row stays for review for the whole retention period.
         await using var command = _dataSource.CreateCommand($"""
-            update {Table} set status = 'Abandoned', ambiguous = false
+            update {Table} set status = 'Abandoned', ambiguous = false, last_attempt_utc = now()
              where event_id = @eventId and lease_token = @leaseToken and status = 'Processing'
             """);
         command.CommandTimeout = _options.CommandTimeoutSeconds;
@@ -313,7 +342,11 @@ public sealed class IntentReconciler : BackgroundService
         return batch;
     }
 
-    /// <summary>Deletes closed intents older than the retention period. Open intents are never touched.</summary>
+    /// <summary>
+    /// Deletes closed intents older than the retention period, counted from when they were closed (an abandoned intent from the
+    /// reconciler's last attempt, not from its creation), so a slow handler can still record its late confirmation.
+    /// Open intents are never touched.
+    /// </summary>
     public async Task<int> PurgeClosedIntentsAsync(CancellationToken cancellationToken)
     {
         var total = 0;
@@ -325,7 +358,7 @@ public sealed class IntentReconciler : BackgroundService
                  where event_id in (
                         select event_id from {Table}
                          where status in ('Confirmed','Failed','Abandoned')
-                           and coalesce(confirmed_utc, ldap_completed_utc, created_utc) < now() - make_interval(secs => @retentionSeconds)
+                           and coalesce(confirmed_utc, ldap_completed_utc, last_attempt_utc, created_utc) < now() - make_interval(secs => @retentionSeconds)
                          limit 1000)
                 """);
             command.CommandTimeout = Math.Max(_options.CommandTimeoutSeconds, 30);

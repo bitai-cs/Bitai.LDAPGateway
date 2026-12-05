@@ -37,7 +37,10 @@ public sealed class DirectoryAccountStateProbe : IAccountStateProbe
 
             if (!result.IsSuccess)
             {
-                _logger.LogWarning("The directory could not be read for a reconciliation check on profile {Profile}: {Error}", serverProfile, result.Error?.Message);
+                // Only the category: the connector's messages quote the account identifier, which must not reach the logs.
+                _logger.LogWarning(
+                    "The directory could not be read for a reconciliation check on profile {Profile}: {ErrorCode} (status {StatusCode}).",
+                    serverProfile, result.Error?.Code, result.Error?.StatusCode);
                 return AccountProbeResult.Unknown;
             }
 
@@ -57,7 +60,8 @@ public sealed class DirectoryAccountStateProbe : IAccountStateProbe
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Reconciliation check failed on profile {Profile}.", serverProfile);
+            // The exception type only: its message and stack may quote the identifier or the distinguished name.
+            _logger.LogWarning("Reconciliation check failed on profile {Profile}: {ExceptionType}.", serverProfile, ex.GetType().Name);
             return AccountProbeResult.Unknown;
         }
     }
@@ -66,9 +70,10 @@ public sealed class DirectoryAccountStateProbe : IAccountStateProbe
     /// The helper hands <c>whenCreated</c> over with the local offset of the machine (observed against the test server:
     /// <c>2026-12-03T20:49:41-05:00</c>). LDAP generalized time is UTC, so an unspecified kind is taken as UTC.
     /// </summary>
-    public static DateTime ToUtc(DateTime value) => value.Kind switch
+    /// <param name="localZone">The zone a <see cref="DateTimeKind.Local"/> value is expressed in; the machine's zone by default (a parameter so it can be tested under any offset).</param>
+    public static DateTime ToUtc(DateTime value, TimeZoneInfo? localZone = null) => value.Kind switch
     {
-        DateTimeKind.Local => value.ToUniversalTime(),
+        DateTimeKind.Local => TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(value, DateTimeKind.Unspecified), localZone ?? TimeZoneInfo.Local),
         DateTimeKind.Utc => value,
         _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
     };

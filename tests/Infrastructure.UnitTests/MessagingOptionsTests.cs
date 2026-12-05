@@ -143,7 +143,9 @@ public sealed class MessagingOptionsTests
             o => o.OrphanAge = TimeSpan.FromSeconds(-1),
             o => o.Retention = TimeSpan.FromHours(1),
             o => o.RetentionInterval = TimeSpan.FromSeconds(5),
-            o => o.MaxRetryDelay = TimeSpan.Zero
+            o => o.MaxRetryDelay = TimeSpan.Zero,
+            o => o.CreateClockSkew = TimeSpan.FromSeconds(-1),
+            o => o.CreateAmbiguousWindow = o.CreateClockSkew - TimeSpan.FromSeconds(1)
         })
         {
             var options = ValidStore();
@@ -305,4 +307,31 @@ public sealed class MessagingOptionsTests
 
         Assert.Equal(TimeSpan.Zero, age);
     }
+}
+
+public sealed class SqlIdentifierTests
+{
+    [Theory]
+    [InlineData("ldapgateway", "\"ldapgateway\"")]
+    [InlineData("s_1a2b", "\"s_1a2b\"")]
+    public void APlainIdentifier_IsQuoted(string name, string expected) =>
+        Assert.Equal(expected, Bitai.LDAPGateway.Infrastructure.Messaging.Intents.SqlIdentifier.Quote(name));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Upper")]
+    [InlineData("a b")]
+    [InlineData("a;drop table x")]
+    [InlineData("a\"b")]
+    [InlineData("a.b")]
+    [InlineData("1abc")]
+    public void AnythingElse_IsRejected_NeverEscaped(string name)
+    {
+        Assert.False(Bitai.LDAPGateway.Infrastructure.Messaging.Intents.SqlIdentifier.IsValid(name));
+        Assert.Throws<ArgumentException>(() => Bitai.LDAPGateway.Infrastructure.Messaging.Intents.SqlIdentifier.Quote(name));
+    }
+
+    [Fact]
+    public void ATableIsQualifiedWithItsSchema() =>
+        Assert.Equal("\"ldapgateway\".\"ldap_operation_intent\"", Bitai.LDAPGateway.Infrastructure.Messaging.Intents.SqlIdentifier.Qualify("ldapgateway", "ldap_operation_intent"));
 }

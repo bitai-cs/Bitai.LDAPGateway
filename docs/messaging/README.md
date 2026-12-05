@@ -40,8 +40,9 @@ It then looks at the directory (the same connector the requests use) and decides
 
 | Operation | Directory shows | Result |
 |---|---|---|
-| Create | account exists and `whenCreated` is not older than the intent (2 s tolerance) | published (`verified=true`), `occurredOnUtc` = `whenCreated` |
-| Create | account exists but is older than the intent | **abandoned, no event**: it was not created by this operation; review it |
+| Create | account exists and `whenCreated` is not older than the intent (`CreateClockSkew`, 5 s) | published (`verified=true`), `occurredOnUtc` = `whenCreated` |
+| Create | account is older than that, but within `CreateAmbiguousWindow` (5 min) | published as **ambiguous** (`verified=false`): it may be ours if the directory clock runs behind the database's |
+| Create | account is older than the window | **abandoned, no event**: it was not created by this operation; review it |
 | Create | account missing | abandoned |
 | Disable | enabled before, disabled now | published (`verified=true`) |
 | Disable | disabled now, but it may already have been | published as **ambiguous** (`verified=false`) |
@@ -55,8 +56,8 @@ It then looks at the directory (the same connector the requests use) and decides
 Recovered events keep the original `eventId` and carry `origin=Reconciled`; `occurredOnUtc` is the best evidence available (the account's
 creation time) and otherwise the time of the recovery, so it is approximate. A spurious notice is considered cheaper than a lost one,
 which is why ambiguous cases are published. The check is heuristic, not a causal proof: another actor producing the same observable
-state cannot be told apart. The cache of the profile is invalidated after a recovery (the invalidation of the original request died
-with it).
+state cannot be told apart. The cache of the profile is invalidated **before** the recovered event is committed (the invalidation of the
+original request died with it), so a consumer reacting to the event never reads a stale entry.
 
 A request that was merely slow and finishes after the reconciler abandoned its intent still wins: the handler's first-hand evidence
 moves the intent from `Abandoned` to `Confirmed` and publishes the event once.
@@ -65,8 +66,10 @@ The state of the account is recorded **before** a Disable or Delete (one best-ef
 `Reconciler:DirectoryTimeoutSeconds` the request goes ahead and the recovery is simply less conclusive). Create has no previous
 state and passwords are never read.
 
-Closed intents (`Confirmed`, `Failed`, `Abandoned`) are deleted after `Reconciler:Retention` (7 days); `Pending` and `Processing`
-intents are never deleted.
+Closed intents (`Confirmed`, `Failed`, `Abandoned`) are deleted `Reconciler:Retention` (7 days) after they were closed (an abandoned
+intent counts from the reconciler's last attempt, not from its creation); `Pending` and `Processing` intents are never deleted.
+If a confirmation ever finds its intent gone, the event cannot be published: it is logged as an error and counted in
+`ldap_intents_missing_on_confirm` (alert on it; it needs a request that outlives the retention period).
 
 ## Contract
 
@@ -115,6 +118,7 @@ same name: alert when it is not empty.
 | `MessageStore:Health:*` | 10,000 rows, 5 min / 50,000 rows, 15 min | Degraded / unhealthy thresholds of `/health/messaging`. |
 | `MessageStore:Reconciler:Enabled` | `true` | Runs in every instance; exclusion is by lease. |
 | `MessageStore:Reconciler:BatchSize` / `PollInterval` / `MaxIdleInterval` | `50` / `00:00:15` / `00:01:00` | Intents per cycle (oldest first); wait between cycles, growing up to the maximum while idle. |
+| `MessageStore:Reconciler:CreateClockSkew` / `CreateAmbiguousWindow` | `00:00:05` / `00:05:00` | Clock difference tolerated between directory and database when deciding whether a Create made the account; beyond it and up to the window the event is published as ambiguous instead of lost. |
 | `MessageStore:Reconciler:Lease` / `DirectoryTimeoutSeconds` | `00:00:30` / `10` | Lease held while checking the directory (must be longer than the timeout). |
 | `MessageStore:Reconciler:OrphanAge` | `00:02:00` | Wait after a request's lease ended before the intent is reconciled. |
 | `MessageStore:Reconciler:AlertAfterAttempts` / `MaxRetryDelay` | `10` / `00:15:00` | Attempts before `reconciler_attempts_exceeded` fires; longest backoff. |
@@ -146,16 +150,21 @@ counts and ages only, never account identifiers.
 | `rabbitmq_publish_failures` | Immediate relay failed (the outbox keeps retrying) |
 | `reconciler_picked_count`, `reconciler_cycle_duration_seconds` | Reconciler activity |
 | `reconciler_confirmed` (tag `ambiguous`), `reconciler_abandoned` | Orphans published / closed without an event |
-| `reconciler_retries`, `reconciler_attempts_exceeded`, `reconciler_errors` | Directory unreachable / stuck intents / unexpected failures |
+| `reconciler_retries`, `reconciler_attempts_exceeded`, `reconciler_errors` | Directory unreachable / attempt threshold reached (event) / unexpected failures |
+| `ldap_intents_stuck` | **Gauge**: open intents tried at least `AlertAfterAttempts` times. Returns to 0 once they are recovered: alert on it, not on the counter |
 | `ldap_intent_heartbeat_failures` | Lease renewals that failed (the directory call is never affected) |
 | `ldap_intents_purged` | Closed intents deleted by retention |
+| `ldap_intents_missing_on_confirm` | A completed directory change whose intent had been deleted: its event was lost. Alert |
+
+Counters only ever grow: alert on their **increase over a window** (`increase(metric[15m]) > 0`), never on `> 0`, or the alert keeps firing
+after the problem is solved. For "currently unresolved" conditions use the gauges (`ldap_intents_orphaned`, `ldap_intents_stuck`).
 
 Register the meter with OpenTelemetry (`AddMeter("Bitai.LDAPGateway.Messaging")`) and Wolverine's (`AddMeter("Wolverine*")`).
 
 | Alert | Condition | Goes to |
 |---|---|---|
 | Critical (page, 5 min ack) | PostgreSQL unreachable; `outbox_circuit_breaker_open = 1`; `outbox_oldest_message_age` > 15 min or `outbox_pending_messages` > 50,000; broker disconnected | platform/ops |
-| Warning (ticket) | `outbox_oldest_message_age` > 5 min or rows > 10,000; `outbox_max_attempts` > 5; catch-all queue not empty; `ldap_intents_orphaned` > 0; `ldap_intent_confirm_failures` increasing; `reconciler_abandoned` > 0 (a person must review it); `reconciler_attempts_exceeded` > 0 or `reconciler_errors` increasing | development team |
+| Warning (ticket) | `outbox_oldest_message_age` > 5 min or rows > 10,000; `outbox_max_attempts` > 5; catch-all queue not empty; `ldap_intents_orphaned` > 0; `increase(ldap_intent_confirm_failures[15m]) > 0`; `increase(reconciler_abandoned[1h]) > 0` (a person must review it); `ldap_intents_stuck` > 0; `increase(reconciler_errors[15m]) > 0` | development team |
 
 The thresholds are initial values from load measurements (100,000 events: persisted at about 1,400/s with the broker down, drained in
 83 s after a restart); revisit them with real traffic.

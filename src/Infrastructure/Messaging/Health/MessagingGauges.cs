@@ -17,6 +17,7 @@ public sealed class MessagingGauges : IHostedService
         MessagingMetrics.Meter.CreateObservableGauge("outbox_max_attempts", () => _backlog.Snapshot.MaxAttempts, description: "Highest send-attempt count in the Outbox (stuck signal).");
         MessagingMetrics.Meter.CreateObservableGauge("ldap_intents_pending", () => _backlog.Snapshot.OpenIntents, description: "Intents in Pending or Processing.");
         MessagingMetrics.Meter.CreateObservableGauge("ldap_intents_orphaned", () => _backlog.Snapshot.OrphanedIntents, description: "Open intents whose lease expired more than 2 minutes ago.");
+        MessagingMetrics.Meter.CreateObservableGauge("ldap_intents_stuck", () => _backlog.Snapshot.StuckIntents, description: "Open intents the reconciler has tried at least AlertAfterAttempts times without resolving. Returns to 0 when they are recovered.");
         MessagingMetrics.Meter.CreateObservableGauge("outbox_circuit_breaker_open", () => _backlog.Snapshot.CircuitBreakerOpen ? 1 : 0, description: "1 while mutations are rejected because of the backlog.");
         return Task.CompletedTask;
     }
