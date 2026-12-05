@@ -190,7 +190,8 @@ integration test fails if a Wolverine upgrade changes that; the age then becomes
   broker user permissions and the exchange.
 - **Restore PostgreSQL from backup (RPO 1 h, RTO 30 min).** Confirmed intents whose event was already sent are re-sent
   (same `eventId`, harmless); events confirmed after the restore point are lost. After the restore, compare the directory
-  with the consumers (a directory sweep is planned in Phase 2).
+  with the consumers. The automatic re-enqueue and directory sweep are **not implemented yet** (see `BACKLOG.md`, B-03): until then
+  this comparison is manual.
 - **Intent abandoned (`reconciler_abandoned`).** The log names the operation, profile and reason (`Review it`). Typical cases: a Create
   whose account already existed (somebody else created it: no event is correct), or an operation whose directory change did not happen
   (nothing to do). If the directory change did happen and an event is needed, publish it by hand from the intent row
