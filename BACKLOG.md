@@ -36,7 +36,12 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
   5. Set the configuration per environment, from the secret store and never in the repository: broker host, credentials and TLS under the `RabbitMq` section;
      the PostgreSQL connection string and the reconciler settings under `MessageStore` (defaults in `src/Api/appsettings.json`). There is no `Messaging` section:
      anything placed there is ignored and startup validation rejects the missing values.
-- **Done when:** a test event travels from a staging gateway to a test consumer and an unrouted event raises the alert.
+- **Done when** all of this is checked and recorded (ticket or runbook note):
+  - the topology exists in production as defined in code (exchange, alternate exchange, catch-all queue), declared by infrastructure and not by the gateway;
+  - the gateway connects over TLS to the dedicated vhost, and its user can only publish: a consume or configure attempt is refused (the integration test `publish-only broker user` shows what to check);
+  - broker host, credentials and the PostgreSQL connection string come from the secret store, and none is in the repository or in `appsettings*.json`;
+  - a test event travels from a staging gateway to a test consumer, and an unrouted event raises the alert;
+  - the on-call team has walked through the runbook (replay of unrouted messages, outbox backlog, abandoned intents) and the alerts reach them.
 
 ### B-03 · Post-restore recovery of the message store (re-enqueue and directory sweep)
 - **Owner:** Dev (code and runbook) + Ops (restore exercise) · **Size:** L · **Status:** open · **Origin:** plan section 3.1 (approved: RPO 1 h, RTO 30 min)
@@ -75,7 +80,9 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
   4. Decide the fix (helper or gateway workaround) and add a functional test that asserts `pwdLastSet = 0`.
   5. Document the behaviour in the `SetMsAdUserPassword` API docs.
 - **Note:** if it proves reliable, the password decision of the reconciler could be revisited (today an orphaned password change is published **unverified**, `verified=false`).
-- **Done when:** the flag works on Microsoft AD or the limitation is documented.
+- **Done when:** either (a) the flag works on Microsoft AD and a functional test asserts `pwdLastSet = 0` after `mustChangeAtNextLogon=true`, or (b) the limitation
+  is confirmed and documented. In both cases the `SetMsAdUserPassword` API docs describe the real behaviour (step 5), and the reconciler decision about password
+  events is reviewed against the result.
 
 ### B-06 · Document the bind account format of the Novell adapter
 - **Owner:** Dev · **Size:** S · **Status:** open · **Origin:** PT-2
@@ -112,6 +119,8 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
 ### B-10 · Restart Claude Code after the context-mode update
 - **Owner:** whoever uses Claude Code · **Size:** S · **Status:** open
 - **Why:** the plugin was updated from 2.2.4 to 2.2.6 (fixes a `context.db` schema mismatch); it takes effect after a restart.
+- **Do:** close and reopen Claude Code on every machine that uses the plugin.
+- **Done when:** the plugin reports version 2.2.6 (its `ctx_doctor` / `ctx_stats` check) and a file read through it works without the schema error.
 
 ---
 
