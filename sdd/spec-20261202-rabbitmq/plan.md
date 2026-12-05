@@ -606,6 +606,13 @@ duration, retention.
 - **Previous state captured before the intent insert** (not after) so that a crash in between leaves nothing behind; the cost is one directory read on Disable/Delete.
 - **Reconciler lease** (30 s) must exceed the directory timeout (10 s): validated at startup.
 - **Directory unreachable** does not abandon: the intent stays `Processing` with its lease pushed out (10 s doubling up to 15 min) and an alert counter after 10 attempts.
-- Not implemented: "purge requires no open alert" (retention is by age only); consumer guide and JSON Schema of the contract (Phase 3); the `ldap_cache_invalidation_failures` counter of §7.
+- Not implemented: "purge requires no open alert" (retention is by age only); (done in Phase 3, §18).
 - Attribute formats were verified against the Samba test server only; repeat on Microsoft AD before production.
 
+## 18. Phase 3 implementation (branch `feature/20261204-rabbitmq-phase3`)
+
+- **Consumer guide** `docs/messaging/consumer-guide.md` (mandatory rules: persistent dedup in the same transaction as the effect, no ordering assumptions, park unknown schema versions, manual acks, own quorum queue + DLQ, replay).
+- **JSON Schema** of the four events in `docs/messaging/schemas/*.v1.schema.json`. Tests validate real serialized events (unit and over the real broker), check that the schema lists exactly the event properties (a rename cannot go unnoticed), and that unknown properties are tolerated.
+- **Reference consumer** `tests/Infrastructure.IntegrationTests/Samples/SampleAccountConsumer.cs` with real-broker tests: duplicate has no second effect, unknown schema version goes to the DLQ, recovered event carries `origin=Reconciled`, `verified=false`.
+- Added the `ldap_cache_invalidation_failures` counter (§7) and tests for trace propagation and `occurredOnUtc`.
+- Pending outside the code: repeat directory-format checks on Microsoft AD; CI workflow; ops-owned broker definitions in production.

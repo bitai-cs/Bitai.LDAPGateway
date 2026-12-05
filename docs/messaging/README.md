@@ -3,7 +3,8 @@
 When an account is **created, disabled, has its password changed or is deleted**, the gateway publishes an event to RabbitMQ so
 other services can react. Design and decisions: [`sdd/spec-20261202-rabbitmq/plan.md`](../../sdd/spec-20261202-rabbitmq/plan.md).
 
-> **Status: Phase 2 (recovery).** Implemented: intent record, durable outbox, publishing, circuit breaker, health, metrics, lease
+> **Status: Phase 3 (complete).** Consumers: read the [consumer guide](consumer-guide.md); the contract is published as
+> [JSON Schema](schemas) and checked by tests against the real messages. Implemented: intent record, durable outbox, publishing, circuit breaker, health, metrics, lease
 > heartbeat, previous-state snapshots and the **reconciler** that recovers the event of an operation whose outcome is unknown
 > (process died between the directory call and the confirmation). See [Recovery](#recovery-the-reconciler) and
 > [Known gaps](#known-gaps).
@@ -72,6 +73,8 @@ If a confirmation ever finds its intent gone, the event cannot be published: it 
 `ldap_intents_missing_on_confirm` (alert on it; it needs a request that outlives the retention period).
 
 ## Contract
+
+Machine-readable schemas (draft 2020-12, one per event): [`schemas/`](schemas). Every message the gateway sends is validated against them in the tests.
 
 Exchange `bitai.ldapgateway.events` (durable **topic**). Routing key: `account.{profile}.{catalog}.{action}`, lower case,
 segments limited to `[a-z0-9-_]`:
@@ -154,6 +157,7 @@ counts and ages only, never account identifiers.
 | `ldap_intents_stuck` | **Gauge**: open intents tried at least `AlertAfterAttempts` times. Returns to 0 once they are recovered: alert on it, not on the counter |
 | `ldap_intent_heartbeat_failures` | Lease renewals that failed (the directory call is never affected) |
 | `ldap_intents_purged` | Closed intents deleted by retention |
+| `ldap_cache_invalidation_failures` | The cache could not be invalidated after a successful mutation (the request still succeeds; reads may be stale until the TTL). Alert on `increase(...[15m]) > 0` |
 | `ldap_intents_missing_on_confirm` | A completed directory change whose intent had been deleted: its event was lost. Alert |
 
 Counters only ever grow: alert on their **increase over a window** (`increase(metric[15m]) > 0`), never on `> 0`, or the alert keeps firing

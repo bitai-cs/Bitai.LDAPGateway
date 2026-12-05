@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bitai:ldapgateway:schema:account-disabled:v1",
+  "title": "AccountDisabled",
+  "description": "A user account was disabled. Also published when it was already disabled: the event means the operation completed. Routing key: account.{profile}.{catalog}.disabled (lower case). AMQP type: bitai.ldapgateway.account.disabled.v1. Delivery is at-least-once: deduplicate on eventId. Consumers must ignore unknown properties.",
+  "type": "object",
+  "required": [
+    "eventType",
+    "eventId",
+    "schemaVersion",
+    "occurredOnUtc",
+    "traceParent",
+    "origin",
+    "verified",
+    "publisher",
+    "publisherInstance",
+    "correlationId",
+    "serverProfile",
+    "catalogType",
+    "identifierAttribute",
+    "identifier",
+    "reason"
+  ],
+  "properties": {
+    "eventType": {
+      "const": "AccountDisabled",
+      "description": "Event name."
+    },
+    "eventId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Identity of the operation and deduplication key. A re-sent event keeps its id."
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Additive changes keep it; incompatible changes increment it."
+    },
+    "occurredOnUtc": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Instant the directory call returned (not the publish time). Approximate when origin is Reconciled."
+    },
+    "traceParent": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "W3C trace context of the HTTP request that caused the operation, when there was one."
+    },
+    "origin": {
+      "enum": [
+        "Direct",
+        "Reconciled"
+      ],
+      "description": "Direct: published by the request that did the work. Reconciled: recovered afterwards."
+    },
+    "verified": {
+      "type": "boolean",
+      "description": "Only meaningful when origin is Reconciled: false when the directory could not corroborate the outcome (always false for recovered password changes)."
+    },
+    "publisher": {
+      "const": "Bitai.LDAPGateway",
+      "description": "Publishing service."
+    },
+    "publisherInstance": {
+      "type": "string",
+      "description": "Diagnostics only. Never use it for routing or deduplication."
+    },
+    "correlationId": {
+      "type": "string"
+    },
+    "serverProfile": {
+      "type": "string",
+      "description": "LDAP server profile id as configured in the gateway (original case)."
+    },
+    "catalogType": {
+      "enum": [
+        "LC",
+        "GC"
+      ]
+    },
+    "identifierAttribute": {
+      "enum": [
+        "SAMAccountName",
+        "DistinguishedName"
+      ],
+      "description": "How the account was identified in the request."
+    },
+    "identifier": {
+      "type": "string",
+      "description": "Sensitive: sAMAccountName or distinguished name."
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Sensitive free text given by the caller."
+    }
+  },
+  "additionalProperties": true
+}

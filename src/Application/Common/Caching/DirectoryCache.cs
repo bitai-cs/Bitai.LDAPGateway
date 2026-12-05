@@ -1,4 +1,5 @@
 using Bitai.LDAPGateway.Application.Common.Models;
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Logging;
 using ZiggyCreatures.Caching.Fusion;
 
@@ -14,6 +15,15 @@ namespace Bitai.LDAPGateway.Application.Common.Caching;
 /// </remarks>
 public sealed class DirectoryCache : Bitai.LDAPGateway.Application.Common.Interfaces.IProfileCacheInvalidator
 {
+    /// <summary>Same meter as the account-event feature, so operators register one source (docs/messaging).</summary>
+    public const string MeterName = "Bitai.LDAPGateway.Messaging";
+
+    private static readonly Meter Meter = new(MeterName);
+
+    private static readonly Counter<long> InvalidationFailures = Meter.CreateCounter<long>(
+        "ldap_cache_invalidation_failures",
+        description: "Cache invalidation failed after a successful mutation; cached reads may be stale until the TTL expires.");
+
     private readonly IFusionCache _cache;
     private readonly ICacheInvalidator _invalidator;
     private readonly ILogger<DirectoryCache> _logger;
@@ -173,6 +183,7 @@ public sealed class DirectoryCache : Bitai.LDAPGateway.Application.Common.Interf
         }
         catch (Exception ex)
         {
+            InvalidationFailures.Add(1, new KeyValuePair<string, object?>("operation", operationName));
             _logger.LogWarning(
                 ex,
                 "Cache invalidation failed after {OperationName} for profile {ServerProfile}; cached reads may be stale until the TTL expires.",

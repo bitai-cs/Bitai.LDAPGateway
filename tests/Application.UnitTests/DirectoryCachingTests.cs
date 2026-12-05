@@ -233,6 +233,39 @@ public sealed class DirectoryCachingTests
     }
 
     [Fact]
+    public async Task InvalidationFailure_IsCounted_SoStaleCachesAreVisible()
+    {
+        var failures = 0L;
+        string? operation = null;
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == DirectoryCache.MeterName && instrument.Name == "ldap_cache_invalidation_failures") l.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            Interlocked.Add(ref failures, value);
+            foreach (var tag in tags) if (tag.Key == "operation") operation = tag.Value as string;
+        });
+        listener.Start();
+
+        var support = new DirectoryTestSupport();
+        support.Connector
+            .Setup(c => c.DeleteMsAdUserAsync(It.IsAny<LdapRequestContext>(), It.IsAny<LdapIdentifierAttribute>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Success());
+        support.Invalidator
+            .Setup(i => i.InvalidateAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("redis is down"));
+
+        var result = await new DeleteMsAdUserCommandHandler(support.Connector.Object, support.Publisher.Object, support.Cache, support.Journal.Object)
+            .Handle(new DeleteMsAdUserCommand(Profile, Catalog, IdAttr, "jdoe"), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);                       // the request still succeeds
+        Assert.Equal(1, Interlocked.Read(ref failures));     // and the failure is visible
+        Assert.Equal("DeleteMsAdUser", operation);
+    }
+
+    [Fact]
     public async Task SearchUsers_AfterASuccessfulMutation_HitsTheDirectoryAgain()
     {
         var support = new DirectoryTestSupport();
