@@ -10,6 +10,7 @@ public static class DependencyInjection
         // Handler discovery and FluentValidation are configured by Wolverine in the host (UseWolverine).
         // The cache façade reads IFusionCache and ICacheInvalidator, both registered by Infrastructure.
         services.AddScoped<DirectoryCache>();
+        services.AddScoped<Common.Interfaces.IProfileCacheInvalidator>(sp => sp.GetRequiredService<DirectoryCache>());
 
         return services;
     }

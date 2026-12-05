@@ -28,6 +28,13 @@ public interface IAccountOperationJournal
 
     /// <summary>Marks the intent failed (the directory reported an error); no event is published.</summary>
     Task FailAsync(AccountOperationTicket ticket, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Keeps the lease of the intent alive while the directory call runs, so the reconciler does not take over a slow
+    /// but healthy operation. Dispose it when the call returns. Best effort: it never throws, never blocks and never
+    /// cancels the directory call.
+    /// </summary>
+    IDisposable StartHeartbeat(AccountOperationTicket ticket);
 }
 
 /// <summary>What the handler knows before calling the directory. Never contains a password.</summary>

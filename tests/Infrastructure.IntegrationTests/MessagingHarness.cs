@@ -4,8 +4,10 @@ using Bitai.LDAPGateway.Domain.Enums;
 using Bitai.LDAPGateway.Domain.Events;
 using Bitai.LDAPGateway.Infrastructure.Messaging;
 using Bitai.LDAPGateway.Infrastructure.Messaging.Health;
+using Bitai.LDAPGateway.Infrastructure.Messaging.Reconciliation;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -91,14 +93,19 @@ public sealed class MessagingHarness : IAsyncDisposable
     private readonly IHost _host;
     private readonly NpgsqlDataSource _assertions;
 
-    private MessagingHarness(IHost host, HarnessNames names, string connectionString)
+    private MessagingHarness(IHost host, HarnessNames names, string connectionString, ScriptedProbe probe, RecordingInvalidator cache)
     {
         _host = host;
         Names = names;
+        Probe = probe;
+        Cache = cache;
         _assertions = NpgsqlDataSource.Create(connectionString);
     }
 
     public HarnessNames Names { get; }
+    public ScriptedProbe Probe { get; }
+    public RecordingInvalidator Cache { get; }
+    public IntentReconciler Reconciler => _host.Services.GetRequiredService<IntentReconciler>();
     public OutboxBacklogMonitor Monitor => _host.Services.GetRequiredService<OutboxBacklogMonitor>();
 
     public static async Task<MessagingHarness> StartAsync(
@@ -122,31 +129,47 @@ public sealed class MessagingHarness : IAsyncDisposable
             ["MessageStore:ConnectionString"] = connectionString,
             ["MessageStore:Schema"] = names.Schema,
             ["MessageStore:WolverineSchema"] = names.WolverineSchema,
-            ["MessageStore:CircuitBreaker:RefreshInterval"] = "00:00:01"
+            ["MessageStore:CircuitBreaker:RefreshInterval"] = "00:00:01",
+            // Reconciliation is driven by the tests (ReconcileBatchAsync) unless a test turns the background loop on.
+            ["MessageStore:Reconciler:Enabled"] = "false",
+            ["MessageStore:Reconciler:OrphanAge"] = "00:00:00"
         };
         foreach (var (key, value) in overrides ?? []) values[key] = value;
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
         var environment = new TestEnvironment();
 
+        var probe = new ScriptedProbe();
+        var cache = new RecordingInvalidator();
+
         var host = await Host.CreateDefaultBuilder()
             .UseEnvironment(Environments.Development)
-            .ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Error))
-            .ConfigureServices(services => services.AddAccountEventMessaging(configuration, environment))
+            .ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Critical))
+            .ConfigureServices(services =>
+            {
+                services.AddAccountEventMessaging(configuration, environment);
+
+                // The real probe needs an LDAP server; tests script what the directory "shows". The last registration wins.
+                services.RemoveAll<IAccountStateProbe>();
+                services.AddSingleton<IAccountStateProbe>(probe);
+                services.AddSingleton<IProfileCacheInvalidator>(cache);
+            })
             .UseWolverine(options => options.ConfigureAccountEventMessaging(configuration, environment))
             .StartAsync();
 
-        return new MessagingHarness(host, names, connectionString);
+        return new MessagingHarness(host, names, connectionString, probe, cache);
     }
 
     public async Task StopHostAsync() => await _host.StopAsync(TimeSpan.FromSeconds(20));
 
     public T Service<T>() where T : notnull => _host.Services.GetRequiredService<T>();
 
-    public async Task<(AccountOperationTicket Ticket, AccountOperationStart Start)> BeginAsync(string profile = "EDU", string identifier = "jdoe", CatalogType catalog = CatalogType.LC)
+    public async Task<(AccountOperationTicket Ticket, AccountOperationStart Start)> BeginAsync(
+        string profile = "EDU", string identifier = "jdoe", CatalogType catalog = CatalogType.LC,
+        string operation = "DisableMsAdUser", AccountEventDetails? details = null)
     {
         await using var scope = _host.Services.CreateAsyncScope();
-        var start = new AccountOperationStart("DisableMsAdUser", profile, catalog, LdapIdentifierAttribute.SAMAccountName, identifier, new AccountEventDetails(Reason: "test"));
+        var start = new AccountOperationStart(operation, profile, catalog, LdapIdentifierAttribute.SAMAccountName, identifier, details ?? new AccountEventDetails(Reason: "test"));
         var ticket = await scope.ServiceProvider.GetRequiredService<IAccountOperationJournal>().BeginAsync(start, CancellationToken.None);
         return (ticket, start);
     }
@@ -154,7 +177,15 @@ public sealed class MessagingHarness : IAsyncDisposable
     public async Task CompleteAsync(AccountOperationTicket ticket, AccountOperationStart start, bool includeReason = true)
     {
         await using var scope = _host.Services.CreateAsyncScope();
-        var domainEvent = new AccountDisabledDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, DateTime.UtcNow, includeReason ? "test" : null);
+        // The completion event of the operation that was started (independent of the production rebuild in the reconciler).
+        var now = DateTime.UtcNow;
+        AccountDomainEvent domainEvent = start.Operation switch
+        {
+            "CreateMsAdUser" => new AccountCreatedDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, now, start.Details.SamAccountName, start.Details.DistinguishedName),
+            "SetMsAdUserPassword" => new AccountPasswordChangedDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, now, start.Details.MustChangeAtNextLogon ?? false),
+            "DeleteMsAdUser" => new AccountDeletedDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, now, start.Details.DistinguishedName),
+            _ => new AccountDisabledDomainEvent(ticket.EventId, start.ServerProfile, start.CatalogType, start.IdentifierAttribute, start.Identifier, now, includeReason ? "test" : null)
+        };
         await scope.ServiceProvider.GetRequiredService<IAccountOperationJournal>().CompleteAsync(ticket, domainEvent, CancellationToken.None);
     }
 
@@ -172,6 +203,13 @@ public sealed class MessagingHarness : IAsyncDisposable
         await scope.ServiceProvider.GetRequiredService<IAccountOperationJournal>().FailAsync(ticket, CancellationToken.None);
     }
 
+    /// <summary>Simulates a handler that died: its lease ran out <paramref name="ago"/> ago (database clock).</summary>
+    public Task ExpireLeaseAsync(Guid eventId, TimeSpan? ago = null) =>
+        ExecuteAsync($"update {Names.Schema}.ldap_operation_intent set lease_until_utc = now() - interval '{(int)(ago ?? TimeSpan.FromMinutes(1)).TotalSeconds} seconds' where event_id = '{eventId}'");
+
+    public Task AgeAsync(Guid eventId, TimeSpan age) =>
+        ExecuteAsync($"update {Names.Schema}.ldap_operation_intent set created_utc = now() - interval '{(long)age.TotalSeconds} seconds', confirmed_utc = case when confirmed_utc is null then null else now() - interval '{(long)age.TotalSeconds} seconds' end, ldap_completed_utc = case when ldap_completed_utc is null then null else now() - interval '{(long)age.TotalSeconds} seconds' end where event_id = '{eventId}'");
+
     // Assertions over PostgreSQL
 
     public async Task<T> ScalarAsync<T>(string sql)
@@ -185,6 +223,9 @@ public sealed class MessagingHarness : IAsyncDisposable
 
     public Task<string> IntentStatusAsync(Guid eventId) =>
         ScalarAsync<string>($"select status from {Names.Schema}.ldap_operation_intent where event_id = '{eventId}'");
+
+    public Task<bool> IsAmbiguousAsync(Guid eventId) =>
+        ScalarAsync<bool>($"select ambiguous from {Names.Schema}.ldap_operation_intent where event_id = '{eventId}'");
 
     public Task<long> OutboxCountAsync() =>
         ScalarAsync<long>($"select count(*) from {Names.WolverineSchema}.wolverine_outgoing_envelopes");
@@ -283,4 +324,44 @@ public sealed class BrokerConsumer : IAsyncDisposable
     }
 
     public sealed record Received(string RoutingKey, string Body, IReadOnlyBasicProperties Properties);
+}
+
+/// <summary>What the directory "shows" for each account identifier; the default is "could not answer".</summary>
+public sealed class ScriptedProbe : IAccountStateProbe
+{
+    private readonly Dictionary<string, AccountProbeResult> _answers = new(StringComparer.OrdinalIgnoreCase);
+    private int _calls;
+
+    public int Calls => Volatile.Read(ref _calls);
+    public Func<string, CancellationToken, Task<AccountProbeResult>>? Custom { get; set; }
+
+    public void Show(string identifier, AccountProbeResult result)
+    {
+        lock (_answers) _answers[identifier] = result;
+    }
+
+    public Task<AccountProbeResult> ProbeAsync(string serverProfile, CatalogType catalogType, LdapIdentifierAttribute identifierAttribute, string identifier, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _calls);
+
+        if (Custom is not null) return Custom(identifier, cancellationToken);
+
+        lock (_answers) return Task.FromResult(_answers.GetValueOrDefault(identifier, AccountProbeResult.Unknown));
+    }
+}
+
+public sealed class RecordingInvalidator : IProfileCacheInvalidator
+{
+    private readonly List<(string Operation, string Profile)> _calls = [];
+
+    /// <summary>Runs when an invalidation is requested, to observe the world at that exact moment.</summary>
+    public Func<Task>? OnInvalidate { get; set; }
+
+    public IReadOnlyList<(string Operation, string Profile)> Calls { get { lock (_calls) return [.. _calls]; } }
+
+    public async Task InvalidateProfileAsync(string operationName, string serverProfile)
+    {
+        lock (_calls) _calls.Add((operationName, serverProfile));
+        if (OnInvalidate is not null) await OnInvalidate();
+    }
 }

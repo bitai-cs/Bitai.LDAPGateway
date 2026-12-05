@@ -224,4 +224,42 @@ public sealed class AccountEventJournalTests
       // The directory call already returned: recording its outcome must still happen although the client went away.
       s.Journal.Verify(j => j.CompleteAsync(It.IsAny<AccountOperationTicket>(), It.IsAny<AccountDomainEvent>(), CancellationToken.None), Times.Once);
    }
+   [Fact]
+   public async Task TheLeaseHeartbeatRunsOnlyWhileTheDirectoryCallRuns()
+   {
+      var s = new DirectoryTestSupport();
+      var order = new List<string>();
+      var heartbeat = new Mock<IDisposable>();
+      heartbeat.Setup(h => h.Dispose()).Callback(() => order.Add("heartbeat-stopped"));
+      s.Journal.Setup(j => j.StartHeartbeat(It.Is<AccountOperationTicket>(t => t.EventId == TicketEventId)))
+         .Callback(() => order.Add("heartbeat-started")).Returns(heartbeat.Object);
+      s.Connector
+         .Setup(c => c.DeleteMsAdUserAsync(It.IsAny<LdapRequestContext>(), It.IsAny<LdapIdentifierAttribute>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+         .Returns(() => { order.Add("directory"); return Task.FromResult(Result.Success()); });
+      s.Journal
+         .Setup(j => j.CompleteAsync(It.IsAny<AccountOperationTicket>(), It.IsAny<AccountDomainEvent>(), It.IsAny<CancellationToken>()))
+         .Callback(() => order.Add("confirm")).Returns(Task.CompletedTask);
+
+      await new DeleteMsAdUserCommandHandler(s.Connector.Object, s.Publisher.Object, s.Cache, s.Journal.Object)
+         .Handle(new DeleteMsAdUserCommand(Profile, Catalog, LdapIdentifierAttribute.SAMAccountName, "jdoe"), CancellationToken.None);
+
+      Assert.Equal(["heartbeat-started", "directory", "heartbeat-stopped", "confirm"], order);
+   }
+
+   [Fact]
+   public async Task TheLeaseHeartbeatIsStoppedEvenWhenTheDirectoryThrows()
+   {
+      var s = new DirectoryTestSupport();
+      var heartbeat = new Mock<IDisposable>();
+      s.Journal.Setup(j => j.StartHeartbeat(It.IsAny<AccountOperationTicket>())).Returns(heartbeat.Object);
+      s.Connector
+         .Setup(c => c.DisableMsAdUserAsync(It.IsAny<LdapRequestContext>(), It.IsAny<LdapIdentifierAttribute>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+         .ThrowsAsync(new TimeoutException("ldap timeout"));
+
+      await Assert.ThrowsAsync<TimeoutException>(() =>
+         new DisableMsAdUserCommandHandler(s.Connector.Object, s.Publisher.Object, s.Cache, s.Journal.Object)
+            .Handle(new DisableMsAdUserCommand(Profile, Catalog, LdapIdentifierAttribute.SAMAccountName, "jdoe", null), CancellationToken.None));
+
+      heartbeat.Verify(h => h.Dispose(), Times.Once);
+   }
 }

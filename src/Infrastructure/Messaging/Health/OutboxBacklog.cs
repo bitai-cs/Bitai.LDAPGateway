@@ -14,7 +14,8 @@ public sealed record OutboxBacklogSnapshot(
     long OrphanedIntents,
     bool CircuitBreakerOpen,
     DateTime? MeasuredUtc,
-    string? MeasurementError)
+    string? MeasurementError,
+    long StuckIntents = 0)
 {
     public static OutboxBacklogSnapshot Empty { get; } = new(0, 0, null, 0, 0, 0, false, null, null);
 }

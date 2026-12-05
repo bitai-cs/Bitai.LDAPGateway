@@ -129,7 +129,7 @@ public sealed class MessagingFlowTests(ContainersFixture containers) : IAsyncLif
         await using var service = await MessagingHarness.StartAsync(containers);
         var unreachable = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Password=x;Database=x;Timeout=2");
         var options = Microsoft.Extensions.Options.Options.Create(new MessageStoreOptions { ConnectionString = "x", Schema = service.Names.Schema, WolverineSchema = service.Names.WolverineSchema });
-        var journal = new PostgresAccountOperationJournal(unreachable, service.Service<IWolverineRuntime>(), service.Service<IOutboxCircuitBreaker>(), options, NullLogger<PostgresAccountOperationJournal>.Instance);
+        var journal = new PostgresAccountOperationJournal(unreachable, new IntentConfirmer(unreachable, service.Service<IWolverineRuntime>()), service.Probe, service.Service<IOutboxCircuitBreaker>(), options, NullLogger<PostgresAccountOperationJournal>.Instance);
 
         var started = DateTime.UtcNow;
         var exception = await Assert.ThrowsAsync<MessagingUnavailableException>(() => journal.BeginAsync(

@@ -3,10 +3,10 @@
 When an account is **created, disabled, has its password changed or is deleted**, the gateway publishes an event to RabbitMQ so
 other services can react. Design and decisions: [`sdd/spec-20261202-rabbitmq/plan.md`](../../sdd/spec-20261202-rabbitmq/plan.md).
 
-> **Status: Phase 1 (basic flow).** Implemented: intent record, durable outbox, publishing, circuit breaker, health, metrics.
-> **Not yet implemented (Phase 2): the reconciler** and the lease heartbeat. Until then, if the process dies between the directory
-> call and the confirmation, the directory change stays without its event (the intent remains `Pending` and is counted in
-> `ldap_intents_orphaned`). See [Known gaps](#known-gaps).
+> **Status: Phase 2 (recovery).** Implemented: intent record, durable outbox, publishing, circuit breaker, health, metrics, lease
+> heartbeat, previous-state snapshots and the **reconciler** that recovers the event of an operation whose outcome is unknown
+> (process died between the directory call and the confirmation). See [Recovery](#recovery-the-reconciler) and
+> [Known gaps](#known-gaps).
 
 ## How it works
 
@@ -27,6 +27,49 @@ HTTP request
   is touched** (safe to retry). Reads and authentication are unaffected. `/health/ready` does not depend on PostgreSQL or RabbitMQ.
 - If RabbitMQ is down, mutations keep working and events accumulate in PostgreSQL; they are delivered when the broker returns
   (also after a restart of the service).
+
+## Recovery: the reconciler
+
+The directory and PostgreSQL cannot share a transaction, so a crash between the directory call and the confirmation leaves an
+intent open (`Pending`). Every gateway instance runs a reconciler that picks such intents once they are **orphans**: the lease the
+request held ran out (`MessageStore:IntentLease`, renewed every third of it by a heartbeat while the directory call runs) plus
+`Reconciler:OrphanAge` (2 min). It claims a batch with `FOR UPDATE SKIP LOCKED` and a new lease token, so instances never work on
+the same intent, and every later write is fenced by that token. Lease comparisons use the database clock.
+
+It then looks at the directory (the same connector the requests use) and decides:
+
+| Operation | Directory shows | Result |
+|---|---|---|
+| Create | account exists and `whenCreated` is not older than the intent (`CreateClockSkew`, 5 s) | published (`verified=true`), `occurredOnUtc` = `whenCreated` |
+| Create | account is older than that, but within `CreateAmbiguousWindow` (5 min) | published as **ambiguous** (`verified=false`): it may be ours if the directory clock runs behind the database's |
+| Create | account is older than the window | **abandoned, no event**: it was not created by this operation; review it |
+| Create | account missing | abandoned |
+| Disable | enabled before, disabled now | published (`verified=true`) |
+| Disable | disabled now, but it may already have been | published as **ambiguous** (`verified=false`) |
+| Disable | still enabled / account missing | abandoned |
+| Delete | existed before, gone now | published (`verified=true`) |
+| Delete | gone, prior existence unknown | published as **ambiguous** (`verified=false`) |
+| Delete | still exists | abandoned |
+| Password | *(not checked, owner decision)* | always published **unverified** (`origin=Reconciled`, `verified=false`) |
+| any | directory does not answer | retried later with backoff (10 s doubling up to `MaxRetryDelay`) |
+
+Recovered events keep the original `eventId` and carry `origin=Reconciled`; `occurredOnUtc` is the best evidence available (the account's
+creation time) and otherwise the time of the recovery, so it is approximate. A spurious notice is considered cheaper than a lost one,
+which is why ambiguous cases are published. The check is heuristic, not a causal proof: another actor producing the same observable
+state cannot be told apart. The cache of the profile is invalidated **before** the recovered event is committed (the invalidation of the
+original request died with it), so a consumer reacting to the event never reads a stale entry.
+
+A request that was merely slow and finishes after the reconciler abandoned its intent still wins: the handler's first-hand evidence
+moves the intent from `Abandoned` to `Confirmed` and publishes the event once.
+
+The state of the account is recorded **before** a Disable or Delete (one best-effort directory read; if it fails or exceeds
+`Reconciler:DirectoryTimeoutSeconds` the request goes ahead and the recovery is simply less conclusive). Create has no previous
+state and passwords are never read.
+
+Closed intents (`Confirmed`, `Failed`, `Abandoned`) are deleted `Reconciler:Retention` (7 days) after they were closed (an abandoned
+intent counts from the reconciler's last attempt, not from its creation); `Pending` and `Processing` intents are never deleted.
+If a confirmation ever finds its intent gone, the event cannot be published: it is logged as an error and counted in
+`ldap_intents_missing_on_confirm` (alert on it; it needs a request that outlives the retention period).
 
 ## Contract
 
@@ -69,10 +112,17 @@ same name: alert when it is not empty.
 | `MessageStore:ConnectionString` | *(none)* | Required when messaging is on. Dedicated least-privilege user. |
 | `MessageStore:Schema` / `WolverineSchema` | `ldapgateway` / `wolverine` | Lower-case identifiers; must differ. |
 | `MessageStore:ApplySchemaOnStartup` | `true` | `false` where the app user cannot run DDL: apply [`schema.sql`](schema.sql) first. |
-| `MessageStore:IntentLease` | `00:01:00` | Time before an open intent counts as orphaned by the reconciler (Phase 2). |
+| `MessageStore:IntentLease` | `00:01:00` | Lease of the request on its intent; a heartbeat renews it every third of this time while the directory call runs. |
 | `MessageStore:CommandTimeoutSeconds` | `5` | PostgreSQL wait before a request answers 503. |
 | `MessageStore:CircuitBreaker:*` | 250,000 rows / 500 MB / 60 min | See below. |
 | `MessageStore:Health:*` | 10,000 rows, 5 min / 50,000 rows, 15 min | Degraded / unhealthy thresholds of `/health/messaging`. |
+| `MessageStore:Reconciler:Enabled` | `true` | Runs in every instance; exclusion is by lease. |
+| `MessageStore:Reconciler:BatchSize` / `PollInterval` / `MaxIdleInterval` | `50` / `00:00:15` / `00:01:00` | Intents per cycle (oldest first); wait between cycles, growing up to the maximum while idle. |
+| `MessageStore:Reconciler:CreateClockSkew` / `CreateAmbiguousWindow` | `00:00:05` / `00:05:00` | Clock difference tolerated between directory and database when deciding whether a Create made the account; beyond it and up to the window the event is published as ambiguous instead of lost. |
+| `MessageStore:Reconciler:Lease` / `DirectoryTimeoutSeconds` | `00:00:30` / `10` | Lease held while checking the directory (must be longer than the timeout). |
+| `MessageStore:Reconciler:OrphanAge` | `00:02:00` | Wait after a request's lease ended before the intent is reconciled. |
+| `MessageStore:Reconciler:AlertAfterAttempts` / `MaxRetryDelay` | `10` / `00:15:00` | Attempts before `reconciler_attempts_exceeded` fires; longest backoff. |
+| `MessageStore:Reconciler:Retention` / `RetentionInterval` | `7.00:00:00` / `01:00:00` | Age at which closed intents are deleted; how often the job runs. |
 | `MessageStore:Durability:*` | `5000` / `1000` / `00:00:01` | Wolverine's defaults drain a backlog at about 19 events/s after a restart; these reach about 1,200 events/s. Do not lower them. |
 
 Environment variables use `__`: `RabbitMq__Password`, `MessageStore__ConnectionString`.
@@ -98,13 +148,23 @@ counts and ages only, never account identifiers.
 | `ldap_operation_duration_seconds`, `ldap_intent_time_to_confirm_seconds` | Latency |
 | `outbox_circuit_breaker_rejections`, `message_store_unavailable` | 503s by cause |
 | `rabbitmq_publish_failures` | Immediate relay failed (the outbox keeps retrying) |
+| `reconciler_picked_count`, `reconciler_cycle_duration_seconds` | Reconciler activity |
+| `reconciler_confirmed` (tag `ambiguous`), `reconciler_abandoned` | Orphans published / closed without an event |
+| `reconciler_retries`, `reconciler_attempts_exceeded`, `reconciler_errors` | Directory unreachable / attempt threshold reached (event) / unexpected failures |
+| `ldap_intents_stuck` | **Gauge**: open intents tried at least `AlertAfterAttempts` times. Returns to 0 once they are recovered: alert on it, not on the counter |
+| `ldap_intent_heartbeat_failures` | Lease renewals that failed (the directory call is never affected) |
+| `ldap_intents_purged` | Closed intents deleted by retention |
+| `ldap_intents_missing_on_confirm` | A completed directory change whose intent had been deleted: its event was lost. Alert |
+
+Counters only ever grow: alert on their **increase over a window** (`increase(metric[15m]) > 0`), never on `> 0`, or the alert keeps firing
+after the problem is solved. For "currently unresolved" conditions use the gauges (`ldap_intents_orphaned`, `ldap_intents_stuck`).
 
 Register the meter with OpenTelemetry (`AddMeter("Bitai.LDAPGateway.Messaging")`) and Wolverine's (`AddMeter("Wolverine*")`).
 
 | Alert | Condition | Goes to |
 |---|---|---|
 | Critical (page, 5 min ack) | PostgreSQL unreachable; `outbox_circuit_breaker_open = 1`; `outbox_oldest_message_age` > 15 min or `outbox_pending_messages` > 50,000; broker disconnected | platform/ops |
-| Warning (ticket) | `outbox_oldest_message_age` > 5 min or rows > 10,000; `outbox_max_attempts` > 5; catch-all queue not empty; `ldap_intents_orphaned` > 0; `ldap_intent_confirm_failures` increasing | development team |
+| Warning (ticket) | `outbox_oldest_message_age` > 5 min or rows > 10,000; `outbox_max_attempts` > 5; catch-all queue not empty; `ldap_intents_orphaned` > 0; `increase(ldap_intent_confirm_failures[15m]) > 0`; `increase(reconciler_abandoned[1h]) > 0` (a person must review it); `ldap_intents_stuck` > 0; `increase(reconciler_errors[15m]) > 0` | development team |
 
 The thresholds are initial values from load measurements (100,000 events: persisted at about 1,400/s with the broker down, drained in
 83 s after a restart); revisit them with real traffic.
@@ -127,14 +187,21 @@ integration test fails if a Wolverine upgrade changes that; the age then becomes
 - **Restore PostgreSQL from backup (RPO 1 h, RTO 30 min).** Confirmed intents whose event was already sent are re-sent
   (same `eventId`, harmless); events confirmed after the restore point are lost. After the restore, compare the directory
   with the consumers (a directory sweep is planned in Phase 2).
+- **Intent abandoned (`reconciler_abandoned`).** The log names the operation, profile and reason (`Review it`). Typical cases: a Create
+  whose account already existed (somebody else created it: no event is correct), or an operation whose directory change did not happen
+  (nothing to do). If the directory change did happen and an event is needed, publish it by hand from the intent row
+  (`ldap_operation_intent.event_id` keeps the id consumers deduplicate on).
+- **Intents stuck in `Processing` / `reconciler_attempts_exceeded`.** The directory does not answer the reconciler's check: fix the
+  connectivity of the profile; the intent is retried with backoff (up to `MaxRetryDelay`) and recovered by itself afterwards.
 - **Regenerate Wolverine code** after changing a handler's signature or middleware: `dotnet run --project src/Api -- codegen write`
   and commit `src/Api/Internal/Generated`. CI should run `scripts/check-generated-code.sh`.
 
 ## Known gaps
 
-1. **No reconciler yet (Phase 2).** If the process dies after the directory call and before step 3, or PostgreSQL fails exactly
-   then, the account changed but no event is published; the intent stays `Pending` (`ldap_intents_orphaned`,
-   `ldap_intent_confirm_failures`). The request itself still answers success (the directory change happened).
-2. **No lease heartbeat** (Phase 2, needed only by the reconciler).
-3. Password orphans will be published unverified (`origin=Reconciled`, `verified=false`) by decision; see the plan.
+1. **Recovery takes minutes, not milliseconds.** An orphaned operation is published after `IntentLease` + `OrphanAge` (about 3 minutes)
+   plus the reconciler cycle; its event can arrive long after the change.
+2. **Reconciliation is heuristic** (see the table above); ambiguous recoveries are flagged with `verified=false`. A concurrent actor
+   producing the same state cannot be told apart. The attribute formats (`userAccountControl`, `whenCreated`) were checked against the Samba AD
+   test server only; repeat the check on Microsoft AD before relying on it in production.
+3. Password orphans are published unverified (`origin=Reconciled`, `verified=false`) by decision.
 4. `reason`, DN and sAMAccountName travel in clear text on the bus: restrict who may bind queues to the exchange.

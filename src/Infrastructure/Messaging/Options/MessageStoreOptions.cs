@@ -29,6 +29,7 @@ public sealed class MessageStoreOptions
     public OutboxLimitsOptions CircuitBreaker { get; set; } = new();
     public OutboxHealthThresholds Health { get; set; } = new();
     public WolverineDurabilityOptions Durability { get; set; } = new();
+    public ReconcilerOptions Reconciler { get; set; } = new();
 
     public override string ToString() =>
         $"MessageStore {{ ConnectionString = ***, Schema = {Schema}, WolverineSchema = {WolverineSchema}, IntentLease = {IntentLease} }}";
@@ -70,4 +71,57 @@ public sealed class WolverineDurabilityOptions
     public int RecoveryBatchSize { get; set; } = 5000;
     public int StoreOutgoingBatchSize { get; set; } = 1000;
     public TimeSpan ScheduledJobPollingTime { get; set; } = TimeSpan.FromSeconds(1);
+}
+
+/// <summary>
+/// Recovery of operations whose outcome is unknown (the process died between the directory call and the confirmation)
+/// and retention of closed intents. Every gateway instance runs it; exclusion is by lease, not by leader election.
+/// </summary>
+public sealed class ReconcilerOptions
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Intents taken per cycle, oldest first.</summary>
+    public int BatchSize { get; set; } = 50;
+
+    /// <summary>Wait between cycles while there is work.</summary>
+    public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>Longest wait between cycles while nothing is eligible (the wait doubles from <see cref="PollInterval"/>).</summary>
+    public TimeSpan MaxIdleInterval { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>Lease a reconciler holds on an intent while it checks the directory.</summary>
+    public TimeSpan Lease { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long past the end of the handler's lease an open intent waits before it is reconciled. The handler renews
+    /// its lease while the directory call runs, so this only has to cover a missed renewal.
+    /// </summary>
+    public TimeSpan OrphanAge { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>Attempts after which an intent that keeps failing is reported (it is still retried).</summary>
+    public int AlertAfterAttempts { get; set; } = 10;
+
+    /// <summary>Longest wait before an intent is retried after the directory could not answer.</summary>
+    public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>Closed intents (confirmed, failed, abandoned) are deleted after this time. Open ones never are.</summary>
+    public TimeSpan Retention { get; set; } = TimeSpan.FromDays(7);
+
+    public TimeSpan RetentionInterval { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Clock difference tolerated between the directory and the database when deciding whether a Create produced the
+    /// account: an account up to this much older than the intent still counts as created by it.
+    /// </summary>
+    public TimeSpan CreateClockSkew { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Accounts older than <see cref="CreateClockSkew"/> but within this window are published as ambiguous
+    /// (<c>verified=false</c>) instead of abandoned: a larger skew than expected must not lose the event of a real Create.
+    /// </summary>
+    public TimeSpan CreateAmbiguousWindow { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Seconds the directory may take to answer one check before it counts as unreachable.</summary>
+    public int DirectoryTimeoutSeconds { get; set; } = 10;
 }

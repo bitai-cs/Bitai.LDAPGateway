@@ -577,3 +577,35 @@ outbox, two instances sharing the store, circuit breaker open/close, outbox age 
 - **CI:** the repository has only `codeql.yml`; no workflow builds/tests or runs `scripts/check-generated-code.sh`. Add one when ready (the integration tests need Docker).
 - The validator test that wrongly expected GC to be valid was corrected (GC is invalid and LC valid for Create).
 
+## 17. Phase 2 implementation (branch `feature/20261204-rabbitmq-phase2`)
+
+Scope delivered: plan steps 8-9 plus the lease heartbeat (§3.3.2). Docs: `docs/messaging/README.md` ("Recovery: the reconciler").
+
+| Item | Delivered |
+|---|---|
+| Heartbeat | `IAccountOperationJournal.StartHeartbeat` (lease / 3, fenced by `LeaseToken`, best effort: exceptions logged and counted, never reach the directory call; stopped when the call returns, also on exception). Used by `AccountMutationHandlerBase`. |
+| Previous state | The journal reads the account (`IAccountStateProbe`, backed by the gateway's own connector, attribute set `All`) before **Disable** and **Delete** and stores `{exists, disabled}` in `previous_state`. Best effort and bounded by `Reconciler:DirectoryTimeoutSeconds`: a failure never blocks the request. Create has none; password is never read (S2b). |
+| Reconciler | `IntentReconciler` (hosted service in every instance): claims a batch (`FOR UPDATE SKIP LOCKED`, new `lease_token`, oldest first), decides with the pure `ReconciliationRules`, confirms through the shared `IntentConfirmer` (same transaction as the handler's confirmation), abandons, or postpones with exponential backoff. Eligibility: `Pending` with lease + `OrphanAge` (2 min) expired, or `Processing` with lease expired. |
+| Retention | Closed intents (`Confirmed`, `Failed`, `Abandoned`) deleted after 7 days; `Pending`/`Processing` never. |
+| Cache | A recovered event invalidates the profile cache (`IProfileCacheInvalidator`, implemented by `DirectoryCache`); not for passwords. |
+| Metrics | `reconciler_picked_count`, `reconciler_confirmed{ambiguous}`, `reconciler_abandoned`, `reconciler_retries`, `reconciler_attempts_exceeded`, `reconciler_errors`, `reconciler_cycle_duration_seconds`, `ldap_intent_heartbeat_failures`, `ldap_intents_purged`. |
+
+Tests added: 24 rule/heartbeat/parsing/options unit tests (Infrastructure), 2 handler heartbeat tests (Application), and **17 integration tests** with real
+PostgreSQL and RabbitMQ and a scripted directory (`ReconciliationFlowTests`): recovery of each operation, previous-state capture, ambiguous and
+abandoned outcomes, unreachable directory with retry, in-flight and orphan-age eligibility, slow handler overriding an abandoned intent, handler
+confirming while the reconciler checks, three concurrent reconcilers (exactly one event per intent), background loop, heartbeat keeping a lease alive past its
+duration, retention.
+
+### Decisions and findings during implementation
+
+- **Verified flag:** a recovered event says `verified=true` only when the directory corroborates the change conclusively (Create after the intent; Disable enabled -> disabled;
+  Delete existed -> gone). Ambiguous cases and every password orphan say `verified=false`. All recovered events say `origin=Reconciled`.
+- **`whenCreated` time zone:** the helper returns it with the machine's local offset (`2026-12-03T20:49:41-05:00`); `DirectoryAccountStateProbe.ToUtc` normalizes it.
+  Without it a Create would have been classified wrongly by the machine's offset (found by reading a real account through the API). `userAccountControl` arrives
+  numeric (`66048`) and the parser also accepts flag names.
+- **Previous state captured before the intent insert** (not after) so that a crash in between leaves nothing behind; the cost is one directory read on Disable/Delete.
+- **Reconciler lease** (30 s) must exceed the directory timeout (10 s): validated at startup.
+- **Directory unreachable** does not abandon: the intent stays `Processing` with its lease pushed out (10 s doubling up to 15 min) and an alert counter after 10 attempts.
+- Not implemented: "purge requires no open alert" (retention is by age only); consumer guide and JSON Schema of the contract (Phase 3); the `ldap_cache_invalidation_failures` counter of §7.
+- Attribute formats were verified against the Samba test server only; repeat on Microsoft AD before production.
+

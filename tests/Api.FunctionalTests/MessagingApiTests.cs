@@ -23,6 +23,9 @@ public sealed class MessagingApiTests : IClassFixture<OAuthSecurityWebApplicatio
 
       public Task CompleteAsync(AccountOperationTicket ticket, AccountDomainEvent domainEvent, CancellationToken cancellationToken) => Task.CompletedTask;
       public Task FailAsync(AccountOperationTicket ticket, CancellationToken cancellationToken) => Task.CompletedTask;
+      public IDisposable StartHeartbeat(AccountOperationTicket ticket) => new NoHeartbeat();
+
+      private sealed class NoHeartbeat : IDisposable { public void Dispose() { } }
    }
 
    private HttpClient ClientWithUnavailableStore() =>

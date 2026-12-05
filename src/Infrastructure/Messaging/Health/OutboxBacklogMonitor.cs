@@ -105,8 +105,8 @@ public sealed class OutboxBacklogMonitor : BackgroundService, IOutboxBacklog, IO
 
     private async Task<OutboxBacklogSnapshot> MeasureAsync(CancellationToken cancellationToken)
     {
-        var outbox = $"{_options.WolverineSchema}.wolverine_outgoing_envelopes";
-        var intents = $"{_options.Schema}.{IntentSchema.TableName}";
+        var outbox = SqlIdentifier.Qualify(_options.WolverineSchema, "wolverine_outgoing_envelopes");
+        var intents = SqlIdentifier.Qualify(_options.Schema, IntentSchema.TableName);
 
         var sql = $"""
             select
@@ -115,13 +115,15 @@ public sealed class OutboxBacklogMonitor : BackgroundService, IOutboxBacklog, IO
               (select coalesce(max(attempts), 0) from {outbox}),
               (select id from {outbox} order by id limit 1),
               (select count(*) from {intents} where status in ('Pending','Processing')),
-              (select count(*) from {intents} where status in ('Pending','Processing') and lease_until_utc < now() - make_interval(secs => @orphanSeconds))
+              (select count(*) from {intents} where status in ('Pending','Processing') and lease_until_utc < now() - make_interval(secs => @orphanSeconds)),
+              (select count(*) from {intents} where status in ('Pending','Processing') and attempt_count >= @stuckAttempts)
             """;
 
         try
         {
             await using var command = _dataSource.CreateCommand(sql);
             command.Parameters.AddWithValue("orphanSeconds", OrphanAge.TotalSeconds);
+            command.Parameters.AddWithValue("stuckAttempts", _options.Reconciler.AlertAfterAttempts);
             command.CommandTimeout = Math.Max(5, _options.CommandTimeoutSeconds);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -138,7 +140,8 @@ public sealed class OutboxBacklogMonitor : BackgroundService, IOutboxBacklog, IO
                 OrphanedIntents: reader.GetInt64(5),
                 CircuitBreakerOpen: false,
                 MeasuredUtc: _timeProvider.GetUtcNow().UtcDateTime,
-                MeasurementError: null);
+                MeasurementError: null,
+                StuckIntents: reader.GetInt64(6));
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
         {

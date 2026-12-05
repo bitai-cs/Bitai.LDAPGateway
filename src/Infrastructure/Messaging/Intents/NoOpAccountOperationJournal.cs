@@ -14,4 +14,12 @@ public sealed class NoOpAccountOperationJournal : IAccountOperationJournal
 
     public Task FailAsync(AccountOperationTicket ticket, CancellationToken cancellationToken) =>
         Task.CompletedTask;
+
+    public IDisposable StartHeartbeat(AccountOperationTicket ticket) => NullDisposable.Instance;
+
+    private sealed class NullDisposable : IDisposable
+    {
+        public static readonly NullDisposable Instance = new();
+        public void Dispose() { }
+    }
 }

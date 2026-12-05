@@ -27,7 +27,7 @@ WolverineFx 6.44.0 (plus `WolverineFx.FluentValidation` and `WolverineFx.Runtime
 Create, disable, change-password and delete publish an event to RabbitMQ through a PostgreSQL-backed Wolverine outbox
 (at-least-once). With `RabbitMq:Enabled=false` (Development, Testing, Staging) the gateway stays stateless; in Production the feature
 is always on and needs PostgreSQL and RabbitMQ. See [docs/messaging](docs/messaging/README.md) for the contract, configuration,
-topology, alerts and runbook. The reconciler (recovery of events after a crash) is Phase 2 and not implemented yet.
+topology, alerts and runbook. A reconciler recovers the event of an operation that was interrupted by a crash (see the same document).
 
 - Generated handler code must not inline the account journal (`AlwaysUseServiceLocationFor<IAccountOperationJournal>`): it would bake in the implementation registered when `codegen write` ran.
 - `scripts/check-generated-code.sh` is the CI gate for stale generated code.
