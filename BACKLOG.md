@@ -21,7 +21,7 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
 - **Do:**
   1. `userAccountControl`: confirm the numeric-string format and the `ACCOUNTDISABLE` (0x2) flag, with and without other flags (`DONT_EXPIRE_PASSWORD`).
   2. `whenCreated`: confirm the local-offset format and that `DirectoryAccountStateProbe.ToUtc` yields the right instant (check against the domain controller's clock).
-  3. `pwdLastSet` after a password change (see B-03).
+  3. `pwdLastSet` after a password change (see B-05).
   4. Run the reconciler decisions (Create, Disable, Delete) against the real directory, with an orphaned intent of each kind.
 - **Done when:** the results are written in the plan (section 17 or a new one) and any difference is fixed or documented.
 
@@ -36,7 +36,24 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
   5. Set `MessageStore` / `Messaging` configuration per environment (connection strings from the secret store, never in the repository).
 - **Done when:** a test event travels from a staging gateway to a test consumer and an unrouted event raises the alert.
 
-### B-03 · Check dead-lettering behaviour on the production broker
+### B-03 · Post-restore recovery of the message store (re-enqueue and directory sweep)
+- **Owner:** Dev (code and runbook) + Ops (restore exercise) · **Size:** L · **Status:** open · **Origin:** plan section 3.1 (approved: RPO 1 h, RTO 30 min)
+- **Why:** restoring PostgreSQL from a backup can (a) bring back `Confirmed` intents whose event was already sent (harmless duplicates, same `eventId`) and
+  (b) **lose up to 1 hour of intents and outbox rows while the directory changes remain**, so consumers never learn of those changes. The plan approves a
+  post-restore procedure, but nothing implements or exercises it yet; the README still says the directory sweep "is planned in Phase 2", and it was not built.
+  A synchronous PostgreSQL replica covers a node failure (RPO ~0); this item covers the site or backup restore.
+- **Do:**
+  1. **Re-enqueue:** a tool or admin command that finds `Confirmed` intents without a matching sent message and re-enqueues their event by `EventId`
+     (duplicates are harmless; consumers deduplicate).
+  2. **Directory sweep:** scan the directory for changes since the restore point (`whenChanged` / `uSNChanged`, limited to the observable effects of the
+     four operations: created, disabled, deleted) and emit `Origin=Reconciled` events for them, reusing the reconciler's decision rules and `Verified` flag.
+     Password changes cannot be proven from the directory: they stay possibly missed in this case and must be documented as such.
+  3. Define how the restore point is known (backup timestamp or last intent in the restored database) and how the sweep is started, bounded and made idempotent.
+  4. **Exercise it:** an integration test (restore a snapshot, run both steps, check the consumers' view) and a real restore drill with Ops measuring the 30 minute RTO.
+  5. Write the runbook (README "Restore PostgreSQL from backup") and align the consumer guide's "After a database restore" section with the real procedure.
+- **Done when:** a drill restores a backup, the procedure recovers the events of the lost window except password changes, and the runbook says so.
+
+### B-04 · Check dead-lettering behaviour on the production broker
 - **Owner:** Dev + Ops · **Size:** S · **Status:** open
 - **Why:** the consumer guide recommends `x-dead-letter-strategy: at-least-once` with `x-overflow: reject-publish` so a parked event is not lost if the dead-letter queue cannot take it. It is configured in the tests, but **not proven**: attempts to show the behaviour with a missing DLQ, a full DLQ or a missing dead-letter exchange did not demonstrate it in the test broker.
 - **Do:** reproduce the three failure cases on the production-like broker (same version) and record what happens to the message; adjust the guide (rule 7 and the "Queue setup" block) to what is verified.
@@ -46,7 +63,7 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
 
 ## P2 – Open defects and decisions outside the messaging
 
-### B-04 · `MustChangeAtNextLogon` does not seem to take effect
+### B-05 · `MustChangeAtNextLogon` does not seem to take effect
 - **Owner:** Dev · **Size:** M · **Status:** open · **Origin:** PT-1 (details in `sdd/spec-20261202-rabbitmq/pending_tasks.md`)
 - **Why:** with `Bitai.LDAPHelper`, `mustChangeAtNextLogon=true` writes twice and leaves `pwdLastSet` at a timestamp instead of 0, although the API answers success. A raw LDAP write of `pwdLastSet=0` works on the same account. It may be a helper bug or a Samba difference.
 - **Do:**
@@ -58,7 +75,7 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
 - **Note:** if it proves reliable, the password decision of the reconciler could be revisited (today an orphaned password change is published **unverified**, `verified=false`).
 - **Done when:** the flag works on Microsoft AD or the limitation is documented.
 
-### B-05 · Document the bind account format of the Novell adapter
+### B-06 · Document the bind account format of the Novell adapter
 - **Owner:** Dev · **Size:** S · **Status:** open · **Origin:** PT-2
 - **Why:** through the Novell adapter `BindAccountName` works as `DOMAIN\user` but `user@domain` returns *Invalid Credentials*.
 - **Do:** document the format in the profile configuration docs and improve the validator message.
@@ -68,7 +85,7 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
 
 ## P3 – Improvements recommended
 
-### B-06 · Continuous integration that runs the tests
+### B-07 · Continuous integration that runs the tests
 - **Owner:** Dev · **Size:** M · **Status:** open
 - **Why:** the only workflow is `codeql.yml`; nothing builds or tests on a pull request. The suites need PostgreSQL and RabbitMQ.
 - **Do:**
@@ -78,19 +95,19 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
   4. Make the check required for merging.
 - **Done when:** a pull request with a failing test cannot be merged.
 
-### B-07 · First real consumer
+### B-08 · First real consumer
 - **Owner:** Dev (of the consuming service) · **Size:** M · **Status:** open
 - **Why:** the guide and the reference consumer are verified only against the gateway's own tests. A real integration usually reveals contract adjustments.
 - **Do:** implement one consumer following `consumer-guide.md` (dedup in the same transaction, bounded retries, dead-letter queue, alerts); feed back any change to the contract or the guide. If a contract change is needed, follow the versioning policy (additive keeps `schemaVersion`; incompatible increments it).
 - **Done when:** the consumer runs in staging and the guide has been corrected with what it taught.
 
-### B-08 · Prove or adjust the guide against more failure modes
+### B-09 · Prove or adjust the guide against more failure modes
 - **Owner:** Dev · **Size:** S · **Status:** open
 - **Why:** the reference consumer covers duplicates, unknown versions, broken payloads, bounded retries and visibility. Not covered: a consumer that crashes between the effect and the acknowledgement (the message comes back and dedup must absorb it), and prefetch behaviour under load.
 - **Do:** add those two tests to `ConsumerSampleTests`.
 - **Done when:** both pass against the real broker.
 
-### B-09 · Restart Claude Code after the context-mode update
+### B-10 · Restart Claude Code after the context-mode update
 - **Owner:** whoever uses Claude Code · **Size:** S · **Status:** open
 - **Why:** the plugin was updated from 2.2.4 to 2.2.6 (fixes a `context.db` schema mismatch); it takes effect after a restart.
 
