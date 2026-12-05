@@ -32,13 +32,28 @@ are part of the contract: a change is versioned like the schema. The `serverProf
    approximate for recovered events.
 4. **Ignore properties you do not know.** Compatible changes only add properties and keep `schemaVersion`.
 5. **Park events with an unknown `schemaVersion`.** Do not guess. Reject without requeue to your dead-letter queue and alert; a person
-   decides once your code supports it. Same for a message that is not valid JSON or lacks `eventId`.
-6. **Acknowledge manually, and only after the effect is committed.** Use a bounded prefetch. Requeue on transient errors with a limit;
-   after that, dead-letter. Never auto-ack.
-7. **Declare your own durable quorum queue with a dead-letter exchange/queue.** The gateway never declares consumer queues. Keep the
+   decides once your code supports it. Same for a message that is not valid JSON, lacks `eventId`, or has an `eventType` you do not handle or fields of the wrong type: the version
+   being right does not make the event one you can apply.
+6. **Acknowledge manually, and only after the effect is committed.** Use a bounded prefetch. Requeue on transient errors **with a bound**: count the
+   redeliveries (quorum queues put them in the `x-delivery-count` header, `x-acquired-count` in RabbitMQ 4) and, past your limit (for example 5),
+   reject without requeue so the message goes to the dead-letter queue; send payloads that can never
+   succeed (invalid JSON, missing properties) to the dead-letter queue at once, without retrying. A retry without a limit loops forever
+   and starves newer work. Never auto-ack.
+7. **Declare your own durable quorum queue with a dead-letter exchange/queue, and make dead-lettering at-least-once**
+   (`x-dead-letter-strategy: at-least-once` with `x-overflow: reject-publish`). The default is at-most-once: if the dead-letter queue is
+   unavailable or full when a message is rejected, the broker may drop it, and the event you meant to review is gone. The gateway never declares consumer queues. Keep the
    dead-letter queue monitored: unrouted or parked events are not self-healing.
 8. **Treat the data as sensitive.** `identifier`, `samAccountName`, `distinguishedName` and `reason` identify people. Do not write whole
    payloads to logs. Events never contain a password.
+9. **Prune the dedup table, with a retention longer than the replay horizon.** One row per event grows without bound. Delete rows older
+   than the longest time a copy can still arrive: unrouted-queue retention + your dead-letter retention + the gateway's restore window
+   (see [Replay and recovery](#replay-and-recovery)), plus margin; 30 days is a reasonable start, and partitioning the table by
+   `processed_at` makes the deletion cheap at volume. A row removed too early lets a late duplicate apply its effect twice. Prune only
+   the dedup rows, never the business data. The reference consumer has `PurgeProcessedAsync(retention)`.
+10. **Make failures visible.** Count the failures and the messages you park, and alert on them (a consumer that fails quietly looks healthy
+    while it falls behind): alert when the dead-letter queue is not empty and when failures keep increasing. Log the exception **type**, the
+    queue and the attempt number; never the message text of an exception or the payload, which can contain identifiers. The reference
+    consumer exposes `Failures` and `Parked` and logs this way.
 
 ## Semantics you must not over-read
 
@@ -63,6 +78,8 @@ queue            <yourservice>.account-events            durable, quorum
   x-queue-type                quorum
   x-dead-letter-exchange      ""                          (default exchange; routes by queue name)
   x-dead-letter-routing-key   <yourservice>.account-events.dlq
+  x-dead-letter-strategy      at-least-once               (default is at-most-once: a rejected message can be lost)
+  x-overflow                  reject-publish              (required by at-least-once dead-lettering)
 queue            <yourservice>.account-events.dlq        durable, quorum
 binding          bitai.ldapgateway.events -> <yourservice>.account-events   key: account.corp.*.*
 ```
@@ -75,11 +92,11 @@ Give your service a user that can read your queue and bind it to the exchange, a
 
 - `BasicQosAsync(prefetch 10)` and `BasicConsumeAsync(autoAck: false)`.
 - Unknown `schemaVersion`, missing `eventId` or invalid JSON → `BasicNackAsync(requeue: false)` → dead-letter queue.
-- Transient exception → `BasicNackAsync(requeue: true)`.
+- Transient exception → `BasicNackAsync(requeue: true)`, bounded by `MaxAttempts` using the redelivery-count header; malformed payload → dead-letter at once.
 - Otherwise one PostgreSQL transaction: `insert into processed_events (consumer, event_id) ... on conflict do nothing`; **zero rows
   means a duplicate** (acknowledge, no effect); one row means apply the effect in the same transaction, commit, then `BasicAckAsync`.
 
-The tests prove: a re-delivered event has no second effect, an event of schema version 2 is parked and not applied, and a recovered
+The tests prove: a re-delivered event has no second effect, a failure that never goes away is retried a few times and then dead-lettered, a broken payload is parked without retries, an event of schema version 2 is parked and not applied, and a recovered
 password event arrives with `origin=Reconciled` and `verified=false`.
 
 ## Replay and recovery

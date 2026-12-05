@@ -99,8 +99,9 @@ public sealed class MessagingFlowTests(ContainersFixture containers) : IAsyncLif
         using var activity = new System.Diagnostics.Activity("request").SetIdFormat(System.Diagnostics.ActivityIdFormat.W3C);
         activity.Start();
         var (ticket, start) = await service.BeginAsync();
-        var completedUtc = DateTime.UtcNow;
+        var beforeCompletion = DateTime.UtcNow;
         await service.CompleteAsync(ticket, start);
+        var afterCompletion = DateTime.UtcNow;
         activity.Stop();
 
         var body = JsonDocument.Parse(Assert.Single(await consumer.DrainAsync(1, Slow)).Body).RootElement;
@@ -109,7 +110,8 @@ public sealed class MessagingFlowTests(ContainersFixture containers) : IAsyncLif
 
         // occurredOnUtc is when the directory call returned, and the intent records the same instant.
         var occurred = body.GetProperty("occurredOnUtc").GetDateTime().ToUniversalTime();
-        Assert.Equal(completedUtc, occurred, TimeSpan.FromSeconds(2));
+        // Bracketed by the call, however slow the machine is: the time is taken inside it, not before it.
+        Assert.InRange(occurred, beforeCompletion.AddMilliseconds(-5), afterCompletion.AddMilliseconds(5));
         var recorded = await service.ScalarAsync<DateTime>($"select ldap_completed_utc from {service.Names.Schema}.ldap_operation_intent where event_id = '{ticket.EventId}'");
         Assert.Equal(occurred, DateTime.SpecifyKind(recorded, DateTimeKind.Utc), TimeSpan.FromMilliseconds(5));
     }
