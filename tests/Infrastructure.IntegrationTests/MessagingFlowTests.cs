@@ -59,6 +59,62 @@ public sealed class MessagingFlowTests(ContainersFixture containers) : IAsyncLif
     }
 
     [Fact]
+    public async Task TheMessagesOnTheWire_ValidateAgainstThePublishedJsonSchemas()
+    {
+        await using var service = await MessagingHarness.StartAsync(containers);
+        await using var consumer = await BrokerConsumer.BindAsync(service.Names.Exchange, "account.#");
+        var schemas = new Dictionary<string, string>
+        {
+            ["CreateMsAdUser"] = "account-created", ["DisableMsAdUser"] = "account-disabled",
+            ["SetMsAdUserPassword"] = "account-password-changed", ["DeleteMsAdUser"] = "account-deleted"
+        };
+
+        foreach (var operation in schemas.Keys)
+        {
+            var (ticket, start) = await service.BeginAsync(operation: operation, details: new AccountEventDetails("jdoe", "CN=J,DC=x", "r", true));
+            await service.CompleteAsync(ticket, start);
+        }
+
+        var messages = await consumer.DrainAsync(4, Slow);
+        Assert.Equal(4, messages.Count);
+
+        foreach (var message in messages)
+        {
+            using var body = JsonDocument.Parse(message.Body);
+            var name = schemas.Values.Single(v => body.RootElement.GetProperty("eventType").GetString() == ToEventType(v));
+            var schema = SchemaLoader.Load(name);
+            var result = schema.Evaluate(body.RootElement.Clone(), new Json.Schema.EvaluationOptions { RequireFormatValidation = true });
+            Assert.True(result.IsValid, $"{name}: {message.Body}");
+        }
+
+        static string ToEventType(string schemaName) => string.Concat(schemaName.Split('-').Select(p => char.ToUpperInvariant(p[0]) + p[1..]));
+    }
+
+    [Fact]
+    public async Task TheTraceOfTheRequest_TravelsInTheEvent_AndOccurredOnIsTheDirectoryCompletionTime()
+    {
+        await using var service = await MessagingHarness.StartAsync(containers);
+        await using var consumer = await BrokerConsumer.BindAsync(service.Names.Exchange, "account.#");
+
+        using var activity = new System.Diagnostics.Activity("request").SetIdFormat(System.Diagnostics.ActivityIdFormat.W3C);
+        activity.Start();
+        var (ticket, start) = await service.BeginAsync();
+        var completedUtc = DateTime.UtcNow;
+        await service.CompleteAsync(ticket, start);
+        activity.Stop();
+
+        var body = JsonDocument.Parse(Assert.Single(await consumer.DrainAsync(1, Slow)).Body).RootElement;
+        Assert.Equal(activity.Id, body.GetProperty("traceParent").GetString());
+        Assert.Equal(activity.TraceId.ToString(), body.GetProperty("correlationId").GetString());
+
+        // occurredOnUtc is when the directory call returned, and the intent records the same instant.
+        var occurred = body.GetProperty("occurredOnUtc").GetDateTime().ToUniversalTime();
+        Assert.Equal(completedUtc, occurred, TimeSpan.FromSeconds(2));
+        var recorded = await service.ScalarAsync<DateTime>($"select ldap_completed_utc from {service.Names.Schema}.ldap_operation_intent where event_id = '{ticket.EventId}'");
+        Assert.Equal(occurred, DateTime.SpecifyKind(recorded, DateTimeKind.Utc), TimeSpan.FromMilliseconds(5));
+    }
+
+    [Fact]
     public async Task AnEventNobodyIsBoundTo_IsRetainedInTheCatchAllQueue_NotDropped()
     {
         await using var service = await MessagingHarness.StartAsync(containers);
@@ -290,4 +346,17 @@ public sealed class MessagingFlowTests(ContainersFixture containers) : IAsyncLif
         Assert.True(messages.Count >= atLeast, $"Expected at least {atLeast} message(s) but received {messages.Count}.");
         return messages;
     }
+}
+
+/// <summary>Loads each published schema once (a schema registers its $id globally).</summary>
+internal static class SchemaLoader
+{
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Json.Schema.JsonSchema> Loaded = new();
+
+    public static Json.Schema.JsonSchema Load(string name) => Loaded.GetOrAdd(name, n =>
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Bitai.LDAPGateway.slnx"))) directory = directory.Parent;
+        return Json.Schema.JsonSchema.FromText(File.ReadAllText(Path.Combine(directory!.FullName, "docs", "messaging", "schemas", $"{n}.v1.schema.json")));
+    });
 }
