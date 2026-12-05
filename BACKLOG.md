@@ -33,7 +33,9 @@ is implemented and merged (phases 0 to 3). What follows is what remains around i
   2. Dedicated vhost, TLS, quorum queues, cluster. The gateway user may only **publish** (`write`) to the exchange.
   3. Alerts: unrouted queue not empty, plus the gateway metrics listed in the README ("Health, metrics and alerts").
   4. Walk through the README runbook with the on-call team (replay of unrouted messages, outbox backlog, abandoned intents). Agreed: RPO 1 h, RTO 30 min.
-  5. Set `MessageStore` / `Messaging` configuration per environment (connection strings from the secret store, never in the repository).
+  5. Set the configuration per environment, from the secret store and never in the repository: broker host, credentials and TLS under the `RabbitMq` section;
+     the PostgreSQL connection string and the reconciler settings under `MessageStore` (defaults in `src/Api/appsettings.json`). There is no `Messaging` section:
+     anything placed there is ignored and startup validation rejects the missing values.
 - **Done when:** a test event travels from a staging gateway to a test consumer and an unrouted event raises the alert.
 
 ### B-03 · Post-restore recovery of the message store (re-enqueue and directory sweep)
